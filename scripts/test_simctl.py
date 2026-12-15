@@ -2283,5 +2283,75 @@ class HomeScreenCrashTests(Folders):
         kill.assert_called_once_with(os.getpid(), 15)
 
 
+class ScreenshotTests(Folders):
+    def simctl_doing(self, body):
+        """A stand-in for the real xcrun, a script that does what `body` says with the file it is given last."""
+        script = self.root / "xcrun"
+        script.write_text(f"#!{sys.executable}\nimport os, sys, time\npath = sys.argv[-1]\n" + "\n".join(line.strip() for line in body.splitlines()) + "\n")
+        script.chmod(0o755)
+        return str(script)
+
+    def test_only_a_screenshot_to_a_png_file_is_run_as_a_child(self):
+        for arguments, path in ((["simctl", "io", PRO, "screenshot", "shot.png"], "shot.png"),
+                                (["simctl", "io", "booted", "screenshot", "--mask=black", "--type=png", "/tmp/Shot.PNG"], "/tmp/Shot.PNG"),
+                                (["--sdk", "iphonesimulator", "simctl", "io", PRO, "screenshot", "a b.png"], "a b.png"),
+                                (["simctl", "io", PRO, "screenshot", "shot.jpg"], None), (["simctl", "io", PRO, "screenshot", "--type=jpeg", "shot.png"], None),
+                                (["simctl", "io", PRO, "screenshot", "--type", "png", "shot.png"], None), (["simctl", "io", PRO, "screenshot", "-"], None),
+                                (["simctl", "io", PRO, "screenshot", "file:///tmp/shot.png"], None), (["simctl", "io", PRO, "recordVideo", "film.png"], None),
+                                (["simctl", "io", PRO, "screenshot"], None), (["simctl"], None), (["--version"], None)):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(simctl.screenshot_file(arguments), path)
+        # Handed on, such a call is run as a child, and any other as before, in the stand-in's place.
+        with patch.object(simctl, "screenshot_child", return_value=0) as child:
+            self.assertEqual(simctl.main(["simctl", "io", PRO, "screenshot", "shot.png"]), 0)
+            child.assert_called_once_with(["simctl", "io", PRO, "screenshot", "shot.png"], "shot.png")
+            with self.assertRaises(Executed):
+                simctl.main(["simctl", "io", PRO, "screenshot", "shot.jpg"])
+
+    def test_a_screenshot_is_answered_once_its_picture_is_whole(self):
+        path = self.root / "shot.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"old" * 20 + simctl.PNG_END)       # the one taken before, at the same place
+        xcrun = self.simctl_doing(r'''
+            print("Detected file type from extension: PNG", file=sys.stderr, flush=True)
+            time.sleep(0.3)
+            picture = open(path, "wb")
+            picture.write(b"\x89PNG\r\n\x1a\n" + b"new" * 20)
+            picture.flush()
+            time.sleep(0.3)
+            picture.write(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+            picture.close()
+            time.sleep(60)
+            print("Wrote screenshot to: " + os.path.abspath(path), file=sys.stderr, flush=True)
+            ''')
+        made, popen = [], subprocess.Popen
+        with patch.object(simctl, "XCRUN", xcrun), patch.object(simctl.signal, "signal"), \
+                patch.object(simctl.subprocess, "Popen", side_effect=lambda *given, **options: made.append(popen(*given, **options)) or made[-1]), \
+                patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()) as said:
+            began = time.monotonic()
+            self.assertEqual(simctl.screenshot_child(["simctl", "io", "booted", "screenshot", str(path)], str(path), pause=0.02), 0)
+            took = time.monotonic() - began
+        self.addCleanup(made[0].wait)
+        self.addCleanup(made[0].kill)
+        # Neither the picture that was there before nor the new one before its end: the call ends once it is whole, while
+        # simctl, which marks the file for Spotlight, goes on.
+        self.assertGreater(took, 0.6)
+        self.assertLess(took, 10)
+        self.assertEqual(path.read_bytes(), b"\x89PNG\r\n\x1a\n" + b"new" * 20 + simctl.PNG_END)
+        self.assertEqual(said.getvalue(), f"Detected file type from extension: PNG\nWrote screenshot to: {path}\n")
+        self.assertIsNone(made[0].poll())
+
+    def test_a_screenshot_that_fails_ends_as_simctl_did(self):
+        path = self.root / "shot.png"
+        xcrun = self.simctl_doing('''
+            print("Invalid device: nope", file=sys.stderr, flush=True)
+            sys.exit(149)
+            ''')
+        with patch.object(simctl, "XCRUN", xcrun), patch.object(simctl.signal, "signal"), patch("sys.stdout", io.StringIO()), \
+                patch("sys.stderr", io.StringIO()) as said:
+            self.assertEqual(simctl.screenshot_child(["simctl", "io", "nope", "screenshot", str(path)], str(path), pause=0.02), 149)
+        self.assertEqual(said.getvalue(), "Invalid device: nope\n")
+        self.assertFalse(path.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

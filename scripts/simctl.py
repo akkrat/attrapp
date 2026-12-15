@@ -10,6 +10,7 @@ command not handled here, goes to the real simctl unchanged.
 
 Override on or off, every call that arrives here is written down with what became of it: journal.py.
 """
+import codecs
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
@@ -20,6 +21,7 @@ from pathlib import Path
 import plistlib
 import re
 import secrets
+import selectors
 import shlex
 import shutil
 import signal
@@ -36,6 +38,8 @@ import shared_device
 
 ROOT = settings.ROOT
 XCRUN = "/usr/bin/xcrun"
+# How a PNG ends, with its IEND chunk, which simctl writes last (screenshot_child).
+PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"
 DEVICES = ROOT / "devices"
 SIMULATORS = Path.home() / "Library/Developer/CoreSimulator/Devices"
 STAND_IN = Path.home() / ".local/bin"
@@ -1644,6 +1648,9 @@ def main(arguments):
         device = waits_on_home(arguments)
         if device:
             return watched(device, arguments)
+        picture = screenshot_file(arguments)
+        if picture:
+            return screenshot_child(arguments, picture)
         os.execv(XCRUN, ["xcrun", *arguments])
     except Failure as failure:
         print(failure, file=sys.stderr)
@@ -1718,6 +1725,94 @@ def watched(udid, arguments, pause=2.0):
             print(said, file=sys.stderr)
             journal.answered("failed", 1, said)
             return 1
+    if code < 0:                                     # ended by a signal: so is the call, as it would have been in simctl's place
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+        return 128 - code
+    return code
+
+
+def screenshot_file(arguments):
+    """The PNG file of a call for the real simctl's `io DEVICE screenshot [--OPTION=VALUE ...] FILE.png`, else None:
+    another type, stdout or a URL goes to simctl as before."""
+    try:
+        given = arguments[arguments.index("simctl") + 1:]
+        if len(given) < 4 or given[0] != "io" or given[2] != "screenshot":
+            return None
+        options, path = given[3:-1], given[-1]
+        if path.startswith("-") or "://" in path or not path.lower().endswith(".png"):
+            return None
+        if any("=" not in option or not option.startswith("--") or (option.startswith("--type=") and option[7:].lower() != "png")
+               for option in options):
+            return None
+        return path
+    except Exception:                                # nothing here may keep a call from simctl
+        return None
+
+
+def whole_png(path, before):
+    """The file as (inode, modified, size) once it is a PNG other than `before` that ends with its IEND chunk, else None."""
+    try:
+        found = os.stat(path)
+        now = (found.st_ino, found.st_mtime_ns, found.st_size)
+        if now == before or found.st_size < 8 + len(PNG_END):
+            return None
+        with open(path, "rb") as picture:
+            if picture.read(8) != b"\x89PNG\r\n\x1a\n":
+                return None
+            picture.seek(-len(PNG_END), os.SEEK_END)
+            return now if picture.read() == PNG_END else None
+    except OSError:
+        return None
+
+
+def screenshot_child(arguments, path, pause=0.05):
+    """A screenshot to a PNG file run by the real simctl as a child, and answered once the picture is whole (TODO T86).
+    simctl writes the picture, then marks the file as a screen capture through Spotlight's mds (MDItemSetAttributes),
+    and only then says "Wrote screenshot to:" and ends; on some evenings that marking waited ten seconds every time. The
+    picture is taken as whole when a file other than the one there before ends with a PNG's last chunk and is the
+    same twice in a row; then the call says what simctl would and ends, and simctl goes on marking the file. Its output
+    comes through this process, so that a caller reading to the end of it is not held by simctl, which loses only its
+    own "Wrote screenshot to:" by that. A call whose picture never comes ends as simctl does."""
+    try:
+        found = os.stat(path)
+        before = (found.st_ino, found.st_mtime_ns, found.st_size)
+    except OSError:
+        before = None
+    try:
+        child = subprocess.Popen([XCRUN, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        os.execv(XCRUN, ["xcrun", *arguments])
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+        signal.signal(number, lambda number, frame: child.send_signal(number))
+    streams = selectors.DefaultSelector()
+    for stream, into in ((child.stdout, sys.stdout), (child.stderr, sys.stderr)):
+        os.set_blocking(stream.fileno(), False)
+        streams.register(stream, selectors.EVENT_READ, (into, codecs.getincrementaldecoder("utf-8")("replace")))
+    seen = None
+    while True:
+        for key, _ in streams.select(timeout=pause):
+            into, decoder = key.data
+            try:
+                chunk = os.read(key.fd, 65536)
+            except BlockingIOError:
+                continue
+            if chunk:
+                into.write(decoder.decode(chunk))
+                into.flush()
+            else:
+                streams.unregister(key.fileobj)
+        code = child.poll()
+        if code is not None:
+            if not streams.get_map():
+                break
+            continue
+        now = whole_png(path, before)
+        if now and now == seen:
+            print(f"Wrote screenshot to: {os.path.abspath(path)}", file=sys.stderr)
+            journal.answered("simulator", 0, "the picture was whole; simctl went on marking it for Spotlight")
+            return 0
+        seen = now
     if code < 0:                                     # ended by a signal: so is the call, as it would have been in simctl's place
         signal.signal(-code, signal.SIG_DFL)
         os.kill(os.getpid(), -code)
