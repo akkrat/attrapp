@@ -1789,7 +1789,7 @@ def screenshot_child(arguments, path, pause=0.05):
     for stream, into in ((child.stdout, sys.stdout), (child.stderr, sys.stderr)):
         os.set_blocking(stream.fileno(), False)
         streams.register(stream, selectors.EVENT_READ, (into, codecs.getincrementaldecoder("utf-8")("replace")))
-    seen = None
+    seen = ended = None
     while True:
         for key, _ in streams.select(timeout=pause):
             into, decoder = key.data
@@ -1804,7 +1804,9 @@ def screenshot_child(arguments, path, pause=0.05):
                 streams.unregister(key.fileobj)
         code = child.poll()
         if code is not None:
-            if not streams.get_map():
+            # What simctl wrote is read to its end, but a pipe that something it left behind holds open is not waited for.
+            ended = ended or time.monotonic()
+            if not streams.get_map() or time.monotonic() - ended > 2:
                 break
             continue
         now = whole_png(path, before)

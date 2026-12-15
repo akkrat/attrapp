@@ -2351,6 +2351,19 @@ class ScreenshotTests(Folders):
             self.assertEqual(simctl.screenshot_child(["simctl", "io", "nope", "screenshot", str(path)], str(path), pause=0.02), 149)
         self.assertEqual(said.getvalue(), "Invalid device: nope\n")
         self.assertFalse(path.exists())
+        # Something simctl leaves behind holding its output does not keep the call waiting.
+        xcrun = self.simctl_doing('''
+            import subprocess
+            subprocess.Popen([sys.executable, "-c", "import time; time.sleep(6)"])
+            print("Invalid device: nope", file=sys.stderr, flush=True)
+            sys.exit(149)
+            ''')
+        with patch.object(simctl, "XCRUN", xcrun), patch.object(simctl.signal, "signal"), patch("sys.stdout", io.StringIO()), \
+                patch("sys.stderr", io.StringIO()) as said:
+            began = time.monotonic()
+            self.assertEqual(simctl.screenshot_child(["simctl", "io", "nope", "screenshot", str(path)], str(path), pause=0.02), 149)
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual(said.getvalue(), "Invalid device: nope\n")
 
 
 if __name__ == "__main__":
