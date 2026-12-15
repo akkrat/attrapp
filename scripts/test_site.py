@@ -22,6 +22,16 @@ class SiteTests(unittest.TestCase):
                  if not path.exists() or path.read_text() != text]
         self.assertEqual(stale, [], "these lag behind measurements/: run python3 site/build.py")
 
+    def test_a_clip_plays_beside_the_published_page_and_from_measurements_on_disk(self):
+        clips = json.loads((ROOT / "measurements" / "landing.json").read_text()).get("clips", {})
+        page = (ROOT / "site" / "index.html").read_text()
+        for name, clip in clips.items():
+            self.assertTrue((ROOT / "measurements" / clip["file"]).is_file(), clip["file"])
+            self.assertTrue((ROOT / "measurements" / clip["still"]).is_file(), clip["still"])
+            self.assertIn(f'data-clip="{name}"', page)
+            sources = [f'<source src="{name}.mp4"', f'<source src="../measurements/{clip["file"]}"']
+            self.assertLess(page.index(sources[0]), page.index(sources[1]), "the published page's copy comes first")
+
     @unittest.skipUnless((ROOT / "site" / "collect.py").exists(), "the collector is only in the lab's own copy")
     def test_another_device_s_helpers_are_not_counted(self):
         # A weighing of 8 December: the shared device's four helpers and launchd_sim, and the four of a device that

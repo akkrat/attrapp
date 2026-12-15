@@ -1,5 +1,12 @@
 # Claw Club
 
+<p align="center">
+  <a href="https://everlof.github.io/attrapp/#claw"><img src="../../measurements/clips/claw-club.webp" width="640" alt="The cabinet and the controller side by side, both saying Got Bean! after the claw caught the frog"></a>
+</p>
+<p align="center"><sub>
+  The first win, replayed from the controller's run on the Mac with sound added. <a href="https://everlof.github.io/attrapp/#claw">It plays on the page.</a>
+</sub></p>
+
 An arcade cabinet on the Mac and a SwiftUI controller. The controller scans for a Bluetooth
 peripheral called **Claw Club**, connects and subscribes to its display. Each button writes one
 byte. The cabinet runs the game and sends back the result. The app has no HTTP client, game engine

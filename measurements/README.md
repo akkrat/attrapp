@@ -1,7 +1,8 @@
 # Measurements
 
-Every number the landing page and the README's tables show, as data: [landing.json](landing.json), and the page's
-screenshots in [pictures/](pictures).
+Every number the landing page and the README's tables show, as data: [landing.json](landing.json), the page's
+screenshots in [pictures/](pictures), and its clips in [clips/](clips), each film with a still of it. A film is not put
+into the page: the published page has it beside it, and the page opened from disk plays it from here.
 
 The [open-source app samples](showcase.md) record source revisions, checked interactions, limitations,
 and credits for the gallery's NetNewsWire and Ice Cubes captures.
@@ -26,4 +27,5 @@ Memory is each process's physical footprint, what Activity Monitor shows, in MB.
 | `blind` | Coding agents that were told nothing about attrapp, and their devices at the heaviest. |
 | `bluetooth` | The Bluetooth stand-in's runs. |
 | `pictures` | Which run each screenshot came from. |
+| `clips` | Which run each clip came from, its size, and its still. |
 | `chosen` | The runs taken new each time, as `collect.py` took them. |

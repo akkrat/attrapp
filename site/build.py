@@ -8,8 +8,10 @@
 measurements/landing.json holds every number the page shows, and measurements/pictures/ its screenshots; site/collect.py
 writes both from the runs in evidence/ on the Mac that made them. This needs neither evidence/ nor that Mac, so the
 page can be made again wherever the repository is. The numbers go into the JSON block of site/index.html, the pictures
-into it as data: URLs, so the page opens from disk with nothing beside it. scripts/test_site.py fails when the page or
-the README's tables differ from what this would write. Pictures need Pillow; the rest does not.
+into it as data: URLs, so the page opens from disk with nothing beside it. A clip's still goes in too, but its film,
+measurements/clips/NAME.mp4, stays a file: the published page has it beside it as NAME.mp4, and the page opened from
+disk plays it from measurements/. scripts/test_site.py fails when the page or the README's tables differ from what
+this would write. Pictures need Pillow; the rest does not.
 """
 import base64
 import json
@@ -58,8 +60,12 @@ def page_data(data):
     shots = {name: {"run": picture["run"], "width": picture["width"], "height": picture["height"],
                     "src": "data:image/webp;base64," + base64.b64encode((MEASUREMENTS / picture["file"]).read_bytes()).decode()}
              for name, picture in data["pictures"].items()}
+    clips = {name: {"run": clip["run"], "width": clip["width"], "height": clip["height"],
+                    "still": "data:image/webp;base64," + base64.b64encode((MEASUREMENTS / clip["still"]).read_bytes()).decode()}
+             for name, clip in data.get("clips", {}).items()}
     return {"built": data["collected"], "runs": {variant: entries for variant, entries in data["runs"].items() if variant not in PAGE_LEAVES_OUT},
-            "installations": data["installations"], "blind": data["blind"], "bluetooth": data["bluetooth"], "costs": cost_steps(data), "shots": shots}
+            "installations": data["installations"], "blind": data["blind"], "bluetooth": data["bluetooth"], "costs": cost_steps(data), "shots": shots,
+            "clips": clips}
 
 
 def page(data, text):

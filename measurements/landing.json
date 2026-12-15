@@ -1,5 +1,5 @@
 {
- "collected": "2026-12-11",
+ "collected": "2026-12-15",
  "chosen": {
   "costs": "costs-default-1",
   "shared": "shared-validate-11"
@@ -12961,6 +12961,15 @@
    "run": "bt-2",
    "width": 402,
    "height": 874
+  }
+ },
+ "clips": {
+  "claw-club": {
+   "file": "clips/claw-club.mp4",
+   "still": "clips/claw-club.webp",
+   "run": "clawclub-render-02",
+   "width": 1280,
+   "height": 960
   }
  }
 }
