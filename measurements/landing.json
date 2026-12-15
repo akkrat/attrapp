@@ -12902,27 +12902,51 @@
   }
  },
  "pictures": {
-  "keyboard": {
-   "file": "pictures/keyboard.webp",
-   "run": "agent-experiment-6",
+  "gomap-map": {
+   "file": "pictures/gomap-map.webp",
+   "run": "showcase-gomap-device-1",
    "width": 402,
    "height": 874
   },
-  "alert": {
-   "file": "pictures/alert.webp",
-   "run": "alerts-look-2",
+  "wikipedia-article": {
+   "file": "pictures/wikipedia-article.webp",
+   "run": "showcase-wiki-device-2",
    "width": 402,
    "height": 874
   },
-  "banner": {
-   "file": "pictures/banner.webp",
-   "run": "banners-signals-1",
+  "pocket-casts-podcast": {
+   "file": "pictures/pocket-casts-podcast.webp",
+   "run": "showcase-pocket-device-1",
    "width": 402,
    "height": 874
   },
-  "camera": {
-   "file": "pictures/camera.webp",
-   "run": "camera-run-3",
+  "fsnotes-editor": {
+   "file": "pictures/fsnotes-editor.webp",
+   "run": "showcase-notes-device-1",
+   "width": 402,
+   "height": 874
+  },
+  "netnewswire-feed": {
+   "file": "pictures/netnewswire-feed.webp",
+   "run": "showcase-nnw-device-1",
+   "width": 402,
+   "height": 874
+  },
+  "netnewswire-article": {
+   "file": "pictures/netnewswire-article.webp",
+   "run": "showcase-nnw-device-1",
+   "width": 402,
+   "height": 874
+  },
+  "ice-cubes-servers": {
+   "file": "pictures/ice-cubes-servers.webp",
+   "run": "showcase-ice-device-1",
+   "width": 402,
+   "height": 874
+  },
+  "ice-cubes-keyboard": {
+   "file": "pictures/ice-cubes-keyboard.webp",
+   "run": "showcase-ice-device-1",
    "width": 402,
    "height": 874
   },

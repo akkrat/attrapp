@@ -188,6 +188,34 @@ class FindingsTests(unittest.TestCase):
         self.assertIn("crashed on 1 of 2 calls: KeyError ×1", crash["seen"])
         self.assertIn("boot booted", crash["calls"][0])
 
+    def test_a_home_screen_that_crashes_as_it_starts_is_broken_until_one_starts_well(self):
+        # Light devices never finish booting while it goes on; on one Mac it went on for a night (everlof/attrapp#1).
+        now = time.time()
+        crash = lambda at, name="A phone": dict(at=at, device="0A1B2C3D-0000-4000-8000-00000000BEEF", name=name, why=None,
+                                               frames=["FrontBoard +[FBServiceFacilityServer sharedInstance]"])
+        data = gathered([])
+        data["homeScreen"] = dict(crashes=[crash(now - 100), crash(now - 50)], started=now - 3600)
+        found = health.findings(data=data)
+        self.assertEqual(found["verdict"], "broken")
+        home = found["findings"][0]
+        self.assertIn("crashed 2 times as it started", home["seen"])
+        self.assertIn("none has started well since", home["seen"])
+        self.assertIn("Restart the Mac", home["do"])
+        self.assertIn("`attrapp light DEVICE off`", home["do"])
+        self.assertTrue(home["crashes"][-1].endswith("A phone: FrontBoard +[FBServiceFacilityServer sharedInstance]"))
+        # Once a home screen has started well since, it is worth a look after a run of crashes, and a note after one.
+        data["homeScreen"] = dict(crashes=[crash(now - 300), crash(now - 200), crash(now - 100)], started=now - 10)
+        found = health.findings(data=data)
+        self.assertEqual((found["verdict"], found["findings"][0]["weight"]), ("look", "look"))
+        self.assertIn("It has started well since", found["findings"][0]["seen"])
+        data["homeScreen"] = dict(crashes=[crash(now - 100, name=None)], started=now - 10)
+        found = health.findings(data=data)
+        self.assertEqual((found["verdict"], found["findings"][0]["weight"]), ("well", "note"))
+        self.assertIn("crashed once as it started", found["findings"][0]["seen"])
+        self.assertIn("0A1B2C3D-0000-4000-8000-00000000BEEF", found["findings"][0]["seen"])
+        # None of it goes into a report.
+        self.assertNotIn("homeScreen", json.dumps(health.report(data=data)))
+
     def test_calls_refused_as_simctl_refuses_are_a_note(self):
         refused = call("terminate", "booted", "com.example.banking", answer="failed", code=3,
                        said="An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=3):")

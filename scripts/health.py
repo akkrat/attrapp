@@ -313,7 +313,20 @@ def gathered(hours, directory=None):
     standing = stand_in(directory)
     return dict(hours=hours, calls=found, standIn=standing, around=journal.around(hours, standing["since"]),
                 choices=journal.choices(found, served=list(simctl.shared_device.HOSTS)), machine=machine(), xcode=xcode_state(), booted=booted(),
-                recorded=recorded(hours), **kept(hours))
+                recorded=recorded(hours), homeScreen=home_screen(hours), **kept(hours))
+
+
+def home_screen(hours):
+    """How the light devices' home-screen process fared in these hours: its crashes, from macOS's crash reports, each with
+    the device's name where the device is still there, and when one last started well. Nothing of it can fail."""
+    import light_device
+    since, found = time.time() - hours * 3600, dict(crashes=[], started=None)
+    try:
+        found["crashes"] = [dict(crash, name=(light_device.simulator(crash["device"]) or {}).get("name")) for crash in light_device.home_crashes(since)]
+        found["started"] = light_device.home_started(since)
+    except Exception:                                 # a look that went wrong says nothing; health itself must not fail on it
+        pass
+    return found
 
 
 def recorded_lines(hours):
@@ -580,6 +593,33 @@ def findings(hours=168.0, directory=None, data=None):
         say("look", f"CoreSimulator saw {around['simctl']['connected']} simctl clients in these hours and the journal has no call.",
             "simctl is used on this Mac and none of it comes through the stand-in: the agents' shells have another PATH.",
             "Find how the agents' shells get their PATH (a login shell, a wrapper, a config of the agent's) and put the stand-in's folder first there.")
+    crashes, started = (data.get("homeScreen") or {}).get("crashes") or [], (data.get("homeScreen") or {}).get("started")
+    if crashes:
+        # A home screen that crashes as it starts is started again every 10 seconds, and its device never finishes booting.
+        # On one Mac that went on for a night, until the Mac was restarted (everlof/attrapp#1).
+        first, last = crashes[0]["at"], crashes[-1]["at"]
+        since = started is not None and started > last
+        when = lambda at: time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+        names = sorted({crash.get("name") or crash["device"] for crash in crashes})
+        times = f"{len(crashes)} times as it started" if len(crashes) > 1 else "once as it started"
+        reports = "The crash reports are SpringBoard-….ips in ~/Library/Logs/DiagnosticReports"
+        lines = [f"{when(crash['at'])} {crash.get('name') or crash['device']}: {crash.get('why') or (crash.get('frames') or ['?'])[0]}" for crash in crashes[-5:]]
+        if since:
+            say("look" if len(crashes) >= 3 else "note",
+                f"The home screen of light devices crashed {times}" + (f", between {when(first)} and {when(last)}" if len(crashes) > 1 else f", at {when(last)}")
+                + f" ({', '.join(names)}). It has started well since.",
+                "A light device whose home screen crashes as it starts does not finish booting while that goes on: `simctl bootstatus` and "
+                "installs wait for it, and attrapp gives them up.",
+                f"Nothing now. If it comes back and goes on, restart the Mac. {reports}: the project wants to hear of it, with the lines below.",
+                crashes=lines)
+        else:
+            say("broken" if len(crashes) >= 2 else "look",
+                f"The home screen of light devices crashed {times}, the last at {when(last)} ({', '.join(names)}), and none has started well since.",
+                "A light device does not finish booting while this goes on: `simctl bootstatus` and installs wait for its home screen, and "
+                "attrapp gives them up. Whole devices are not affected. Where it was seen, it went on until the Mac was restarted.",
+                "Restart the Mac. Until then a device boots as a whole Simulator once it is made so while shut down, with `attrapp light DEVICE off`, "
+                f"and light again with `attrapp light DEVICE empty`. {reports}: the project wants to hear of it, with the lines below.",
+                crashes=lines)
     crashed = [call for call in found if call.get("answer") == "crashed"]
     if crashed:
         say("look", f"The stand-in crashed on {len(crashed)} of {len(found)} calls: " + ", ".join(f"{name} ×{count}" for name, count in counted["crashes"].items()) + ".",

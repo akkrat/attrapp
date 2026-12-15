@@ -2153,5 +2153,135 @@ class JournalTests(Folders):
                 self.assertGreaterEqual(found[0]["lasted"], found[0]["seconds"])
 
 
+class HomeScreenCrashTests(Folders):
+    """A light device whose home screen crashes as it starts never finishes booting, and simctl waits for it for good
+    (everlof/attrapp#1): the stand-in sees it in the home screen's own log and in macOS's crash reports, and gives up."""
+
+    def setUp(self):
+        super().setUp()
+        self.reports = self.root / "DiagnosticReports"
+        self.reports.mkdir()
+        patcher = patch.object(light_device, "REPORTS", self.reports)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def light(self, udid, level="empty"):
+        (simctl.DEVICES / udid).mkdir(parents=True, exist_ok=True)
+        (simctl.DEVICES / udid / "light.json").write_text(json.dumps(dict(level=level, asked=level)))
+
+    def started(self, udid, *initialized, at=None):
+        """The home screen's own lines for starts that came to FrontBoard's end or not, one second apart."""
+        at = (at or time.time()) - light_device.REFERENCE
+        with (simctl.DEVICES / udid / "home.ndjson").open("a") as log:
+            for number, done in enumerate(initialized):
+                log.write(json.dumps(dict(step="start", detail=dict(pid=100 + number, serviceDomains=[]), at=at + number)) + "\n")
+                log.write(json.dumps(dict(step="shell options", detail="<options>", at=at + number)) + "\n")
+                if done:
+                    log.write(json.dumps(dict(step="shell initialized", detail={}, at=at + number + 0.5)) + "\n")
+
+    def crashed(self, udid, at, program="/Users/USER/*/SpringBoard", number=0):
+        """A crash report as ReportCrash writes one: a line of its own, then the report."""
+        report = dict(procName="SpringBoard", parentProc="launchd_sim", procPath=program, coalitionName=f"com.apple.CoreSimulator.SimDevice.{udid}",
+                      captureTime=datetime.fromtimestamp(at).astimezone().strftime("%Y-%m-%d %H:%M:%S.%f %z"),
+                      asi={"FrontBoard": ["must have a valid domain for com.apple.frontboard.system-service"]},
+                      usedImages=[dict(name="libdispatch.dylib"), dict(name="FrontBoard"), dict(name="SpringBoard")],
+                      threads=[dict(triggered=True, frames=[dict(imageIndex=0, symbol="_dispatch_once_callout"),
+                                                            dict(imageIndex=1, symbol="+[FBServiceFacilityServer sharedInstance]"),
+                                                            dict(imageIndex=2, symbol="main")])])
+        path = self.reports / f"SpringBoard-{number}.ips"
+        path.write_text(json.dumps(dict(app_name="SpringBoard", bug_type="309")) + "\n" + json.dumps(report, indent=2))
+        return path
+
+    def test_starts_that_never_come_to_an_end_are_a_home_screen_that_crashes(self):
+        self.light(PRO)
+        now = time.time()
+        self.started(PRO, True, at=now - 30)
+        self.assertIsNone(light_device.home_crashing(PRO, now - 60))
+        self.started(PRO, False, False, at=now - 20)
+        self.assertIsNone(light_device.home_crashing(PRO, now - 60))      # the second may still be on its way
+        # Three in a row that never came to FrontBoard's end, after one that did.
+        self.started(PRO, False, at=now - 10)
+        self.assertEqual(light_device.home_crashing(PRO, now - 60)["starts"], 3)
+        self.assertEqual([start["initialized"] for start in light_device.home_starts(PRO)], [True, False, False, False])
+        self.assertEqual(len(light_device.home_starts(PRO, now - 25)), 3)
+
+    def test_crash_reports_are_the_lab_home_screens_and_not_springboards(self):
+        now = time.time()
+        self.crashed(PRO, now - 20, number=1)
+        self.crashed(PRO, now - 10, number=2)
+        self.crashed(ONE, now - 10, number=3)
+        self.crashed(PRO, now - 5, program="/Library/Developer/CoreSimulator/Volumes/iOS_24B8117/x/SpringBoard.app/SpringBoard", number=4)
+        (self.reports / "SpringBoard-5.ips").write_text("{}\n{not json")
+        found = light_device.home_crashes(now - 60, PRO)
+        self.assertEqual([round(crash["at"]) for crash in found], [round(now - 20), round(now - 10)])
+        self.assertEqual(found[0]["frames"], ["FrontBoard +[FBServiceFacilityServer sharedInstance]", "SpringBoard main"])
+        self.assertIn("must have a valid domain", found[0]["why"])
+        self.assertEqual(light_device.home_crashing(PRO, now - 60)["crashes"], 2)
+        self.assertIsNone(light_device.home_crashing(ONE, now - 60))      # one crash is not yet a loop
+        # A start that came to its end after the last crash: the home screen runs again.
+        self.light(PRO)
+        self.started(PRO, True, at=now - 2)
+        self.assertIsNone(light_device.home_crashing(PRO, now - 60))
+        self.assertEqual(light_device.home_started(now - 60), now - 2)
+
+    def test_only_a_call_that_waits_for_an_empty_devices_home_screen_is_watched(self):
+        self.simulator(PRO, "Work phone", "iPhone-17-Pro", state=3)
+        self.simulator(ONE, "Agent one", "iPhone-18-Pro")
+        self.light(PRO)
+        self.light(ONE, "slim")
+        self.assertEqual(simctl.waits_on_home(["simctl", "bootstatus", PRO, "-b"]), PRO)
+        self.assertEqual(simctl.waits_on_home(["simctl", "install", "Work phone", "App.app"]), PRO)
+        self.assertEqual(simctl.waits_on_home(["simctl", "install", "booted", "App.app"]), PRO)
+        for arguments in (["simctl", "launch", PRO, "com.example.app"], ["simctl", "bootstatus", ONE, "-b"], ["simctl", "install", TWO, "App.app"],
+                          ["simctl", "bootstatus"], ["simctl"], ["--version"]):
+            with self.subTest(arguments=arguments):
+                self.assertIsNone(simctl.waits_on_home(arguments))
+        # Handed on, the watched call is run as a child, and any other as before, in the stand-in's place.
+        with patch.object(simctl, "watched", return_value=0) as watch:
+            self.assertEqual(simctl.main(["simctl", "install", PRO, "App.app"]), 0)
+            watch.assert_called_once_with(PRO, ["simctl", "install", PRO, "App.app"])
+            with self.assertRaises(Executed):
+                simctl.main(["simctl", "install", ONE, "App.app"])
+
+    def test_a_call_waiting_for_a_home_screen_that_keeps_crashing_is_given_up(self):
+        self.simulator(PRO, "Work phone", "iPhone-17-Pro", state=3)
+
+        class Child:
+            def __init__(self, arguments, ends=None):
+                self.arguments, self.ends, self.waited, self.signals = arguments, ends, 0, []
+
+            def wait(self, timeout=None):
+                self.waited += 1
+                if self.ends is not None or self.signals:
+                    return self.ends if self.ends is not None else -self.signals[-1]
+                raise subprocess.TimeoutExpired(self.arguments, timeout)
+
+            def terminate(self):
+                self.signals.append(15)
+
+            def send_signal(self, number):
+                self.signals.append(number)
+
+            kill = terminate
+
+        made = []
+        loops = iter([None, dict(starts=3, crashes=2, frames=["FrontBoard +[FBServiceFacilityServer sharedInstance]"], why=None)])
+        with patch.object(simctl.subprocess, "Popen", side_effect=lambda arguments: made.append(Child(arguments)) or made[-1]), \
+                patch.object(simctl.signal, "signal"), patch.object(light_device, "home_crashing", side_effect=lambda *_: next(loops)), \
+                patch("sys.stderr", io.StringIO()) as said:
+            self.assertEqual(simctl.watched(PRO, ["simctl", "bootstatus", PRO, "-b"], pause=0), 1)
+        self.assertEqual(made[0].arguments, [simctl.XCRUN, "simctl", "bootstatus", PRO, "-b"])
+        self.assertEqual(made[0].signals, [15])
+        self.assertIn("the home screen of Work phone, a light device, has crashed 2 times as it started", said.getvalue())
+        self.assertIn(f"attrapp light {PRO} off", said.getvalue())
+        # A call that ends by itself ends as simctl did, and one simctl was ended by a signal ends by the same.
+        with patch.object(simctl.subprocess, "Popen", return_value=Child([], ends=0)), patch.object(simctl.signal, "signal"):
+            self.assertEqual(simctl.watched(PRO, ["simctl", "install", PRO, "App.app"], pause=0), 0)
+        with patch.object(simctl.subprocess, "Popen", return_value=Child([], ends=-15)), patch.object(simctl.signal, "signal"), \
+                patch.object(simctl.os, "kill") as kill:
+            self.assertEqual(simctl.watched(PRO, ["simctl", "install", PRO, "App.app"], pause=0), 143)
+        kill.assert_called_once_with(os.getpid(), 15)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,9 @@
 Every number the landing page and the README's tables show, as data: [landing.json](landing.json), and the page's
 screenshots in [pictures/](pictures).
 
+The [open-source app samples](showcase.md) record source revisions, checked interactions, limitations,
+and credits for the gallery's NetNewsWire and Ice Cubes captures.
+
 - `python3 site/build.py` makes [site/index.html](../site/index.html)'s data, the README's tables and its charts from
   this folder and nothing else, so they can be made again wherever the repository is.
 - `scripts/test_site.py`, which runs with the other unit tests, fails when the page or the README differs from what

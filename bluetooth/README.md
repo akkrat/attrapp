@@ -31,6 +31,9 @@ peripherals that a program on the Mac plays, over TCP. The app is not changed an
 > with Xcode 27.2 and iOS 27.2. It has not been tried in a regular Simulator, and it does the central
 > role only.
 
+Want to play a game instead? [Claw Club](claw/README.md) is a Bluetooth claw machine. The SwiftUI
+remote writes left, right and drop. The cabinet on the Mac tells it which plush toy it caught.
+
 ## Try it
 
 From the top of the repository. The first two steps boot nothing.

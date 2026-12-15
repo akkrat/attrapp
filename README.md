@@ -26,11 +26,11 @@ It is still a Simulator device with the iPhone's own UIKit, so agents go on usin
 apps in such devices without a word about it.
 
 <p align="center">
-  <img src="docs/img/screens.webp" width="880" alt="Four screenshots from attrapp devices: the keyboard, a permission question, a banner and a camera">
+  <img src="docs/img/screens.webp" width="880" alt="Go Map!! showing Paris, Wikipedia reading Earth, Pocket Casts browsing a podcast, and FSNotes editing a note">
 </p>
 <p align="center"><sub>
-  Screenshots from attrapp devices: the iOS keyboard, a permission question, a banner from <code>simctl push</code>,<br>
-  and a QR code read through attrapp's camera.
+  Maps, an encyclopedia, podcasts and notes, built from source and tested in an attrapp device.<br>
+  Six apps have selected UI checks. <a href="measurements/showcase.md">Revisions, checks and limits.</a>
 </sub></p>
 
 > [!NOTE]

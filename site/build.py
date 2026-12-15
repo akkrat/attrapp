@@ -34,7 +34,7 @@ TRIO = [("stock", "Regular Simulator", False), ("simslim", "SimSlim", False), ("
 WAYS = [("stock", "Regular Simulator", False), ("simslim", "SimSlim", False), ("device", "attrapp device", True),
         ("exact", "attrapp shared device", True)]
 PAGE_LEAVES_OUT = ("floor", "preview")               # measured and kept for the notes; the page compares three
-README_STRIP = ("keyboard", "alert", "banner", "camera")
+README_STRIP = ("gomap-map", "wikipedia-article", "pocket-casts-podcast", "fsnotes-editor")
 # The steps of the costs journey that the page and the README show, in their words; the others stay in the data.
 COST_STEPS = {"booted": "Booted", "open-later": "The app open", "asked": "The app asks for location and notifications",
               "typing": "A UI test types", "idle": "A minute later"}

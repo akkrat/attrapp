@@ -1641,6 +1641,9 @@ def main(arguments):
         journal.handed_on("promoted" if isinstance(real, Promoted) else "simulator", real.args[0] if real.args else None)
         if isinstance(real, Promoted):
             arguments = [*arguments[:arguments.index("simctl") + 1], *real.simctl]
+        device = waits_on_home(arguments)
+        if device:
+            return watched(device, arguments)
         os.execv(XCRUN, ["xcrun", *arguments])
     except Failure as failure:
         print(failure, file=sys.stderr)
@@ -1658,6 +1661,68 @@ def main(arguments):
         # A fault of the stand-in's own, or a call that was interrupted: written down, and raised as before.
         journal.answered("interrupted" if isinstance(error, (KeyboardInterrupt, SystemExit)) else "crashed", None, repr(error))
         raise
+
+
+def waits_on_home(arguments):
+    """The empty device whose home screen a call that goes to the real simctl waits for, else None: `bootstatus` and
+    `install` wait until the device has finished booting, which it never does while its home screen crashes as it starts."""
+    try:
+        given = arguments[arguments.index("simctl") + 1:]
+        if given[:1] not in (["bootstatus"], ["install"]):
+            return None
+        names = [argument for argument in given[1:] if not argument.startswith("-")]
+        udid = names and resolve(names[0])
+        if names and names[0] == "booted" and not udid:
+            up = [path.parent.name for path in SIMULATORS.glob("*/device.plist") if (simulator(path.parent.name) or {}).get("state") == 3]
+            udid = up[0] if len(up) == 1 else None
+        return udid if udid and (light_device.state(udid) or {}).get("level") == "empty" else None
+    except Exception:                                # nothing here may keep a call from simctl
+        return None
+
+
+def watched(udid, arguments, pause=2.0):
+    """The call run by the real simctl as a child of this process, rather than in its place, and given up once the
+    device's home screen keeps crashing as it starts (light_device.home_crashing): simctl would wait for good. It went
+    on for a night on one Mac, with every boot and install waiting (everlof/attrapp#1). Signals sent to the call go on
+    to simctl, and the call ends as simctl ends."""
+    began = time.time()
+    try:
+        child = subprocess.Popen([XCRUN, *arguments])
+    except OSError:
+        os.execv(XCRUN, ["xcrun", *arguments])
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+        signal.signal(number, lambda number, frame: child.send_signal(number))
+    while True:
+        try:
+            code = child.wait(timeout=pause)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            loop = light_device.home_crashing(udid, began - 60)
+        except Exception:
+            loop = None
+        if loop:
+            child.terminate()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+            name = (simulator(udid) or {}).get("name", udid)
+            times = max(loop["crashes"], loop["starts"] - 1)
+            crash = loop["why"] or (loop["frames"] or ["no crash report yet"])[0]
+            said = (f"attrapp: the home screen of {name}, a light device, has crashed {times} times as it started ({crash}), so the device "
+                    f"does not finish booting and simctl would wait for good. Where this was seen it went on until the Mac was restarted. "
+                    f"Until then the device boots as a whole Simulator once it is made so while shut down: xcrun simctl shutdown {udid}; "
+                    f"attrapp light {udid} off. `attrapp health` says more.")
+            print(said, file=sys.stderr)
+            journal.answered("failed", 1, said)
+            return 1
+    if code < 0:                                     # ended by a signal: so is the call, as it would have been in simctl's place
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+        return 128 - code
+    return code
 
 
 def stand_in(real=XCRUN, python=sys.executable, attrapp=ROOT / "bin/attrapp"):

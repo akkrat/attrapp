@@ -37,6 +37,7 @@ whose home-screen process is another than the new code's (`renew`).
 """
 import base64
 import contextlib
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -54,6 +55,10 @@ SIMULATORS = Path.home() / "Library/Developer/CoreSimulator/Devices"
 # Where CoreSimulator keeps a device's own files beside its data, the list of jobs that are off among them.
 BOOTED = Path("/private/var/tmp")
 SLIM = ROOT / "profiles/light-slim.json"
+# Where macOS keeps its crash reports. The home-screen process's are named after its program, SpringBoard-….ips.
+REPORTS = Path.home() / "Library/Logs/DiagnosticReports"
+# The home-screen process dates its lines as NSDate does, in seconds since 2001; Python's count from 1970.
+REFERENCE = 978307200
 LEVELS = ("slim", "empty")
 # The one runtime a device has been booted light on, at either level. SimSlim's own notes say that a list of
 # this kind does not hold on iOS 17 and 18.3; nothing older than 27.2 is installed here to try.
@@ -391,3 +396,102 @@ def _remove_lab_jobs(udid):
     for path in found:
         path.unlink()
     return bool(found)
+
+
+def home_starts(udid, since=0.0):
+    """The home-screen process's starts in the device since `since` (seconds since 1970), oldest first, as it wrote them
+    into its own log, home.ndjson: [dict(at, pid, initialized)]. A start is initialized once FrontBoard's
+    FBSystemShellInitialize has returned; one that is not was ended before, by a crash or a shutdown, or is still going."""
+    found = []
+    try:
+        text = (DEVICES / udid / "home.ndjson").read_text(errors="replace")
+    except OSError:
+        return found
+    for line in text.splitlines():
+        try:
+            record = json.loads(line)
+            step, at = record.get("step"), REFERENCE + float(record.get("at"))
+        except (ValueError, TypeError, AttributeError):
+            continue                                 # a line cut short, or not one of the process's own
+        if step == "start":
+            detail = record.get("detail") if isinstance(record.get("detail"), dict) else {}
+            found.append(dict(at=at, pid=detail.get("pid"), initialized=False))
+        elif step == "shell initialized" and found:
+            found[-1]["initialized"] = True
+    return [start for start in found if start["at"] >= since]
+
+
+def home_crashes(since=0.0, udid=None, folder=None):
+    """The crashes of the lab's home-screen process since `since`, oldest first, from macOS's crash reports:
+    [dict(at, device, frames, why)], `frames` the first of the thread that crashed and `why` what the process said as it
+    did, where it said something. SpringBoard of a whole device is not among them: its program is in SpringBoard.app in
+    the runtime, where the lab's is a SpringBoard of its own in build/ (shared_device.home_screen)."""
+    found = []
+    try:
+        entries = [entry for entry in os.scandir(folder or REPORTS) if entry.name.startswith("SpringBoard-") and entry.name.endswith(".ips")]
+    except OSError:
+        return found
+    for entry in entries:
+        try:
+            if entry.stat().st_mtime < since:        # written after the crash, so never older than it
+                continue
+            report = json.loads(Path(entry.path).read_text(errors="replace").partition("\n")[2])
+            coalition = str(report.get("coalitionName") or "")
+            if (report.get("procName") != "SpringBoard" or report.get("parentProc") != "launchd_sim" or "SpringBoard.app/" in str(report.get("procPath"))
+                    or not coalition.startswith("com.apple.CoreSimulator.SimDevice.")):
+                continue
+            try:
+                at = datetime.strptime(report["captureTime"], "%Y-%m-%d %H:%M:%S.%f %z").timestamp()
+            except (KeyError, TypeError, ValueError):
+                at = entry.stat().st_mtime
+            device = coalition.rsplit(".", 1)[-1].upper()
+            if at < since or (udid and device != udid):
+                continue
+            images = report.get("usedImages") or []
+            thread = next((each for each in report.get("threads") or () if each.get("triggered")), {})
+            frames = []
+            for frame in thread.get("frames") or ():
+                index = frame.get("imageIndex")
+                image = images[index].get("name", "?") if isinstance(index, int) and 0 <= index < len(images) else "?"
+                if frame.get("symbol") and not image.startswith(("libdispatch", "libsystem_", "dyld")):
+                    frames.append(f"{image} {frame['symbol']}")
+            said = [str(line) for lines in (report.get("asi") or {}).values() for line in (lines if isinstance(lines, list) else [lines])]
+            found.append(dict(at=at, device=device, frames=frames[:4], why=said[0][:300] if said else None))
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue                                 # a report being written, or of another shape
+    return sorted(found, key=lambda crash: crash["at"])
+
+
+def home_crashing(udid, since):
+    """Whether the device's home-screen process keeps crashing as it starts, by what happened since `since`: dict(starts,
+    crashes, frames, why), `starts` the latest starts in a row that were not initialized. Three such starts, or two crash
+    reports with no start initialized after the last, say so. A home screen that crashes in its first moments is started
+    again every 10 seconds, and the device never finishes booting: `simctl bootstatus` and installs wait for good (on one
+    Mac, for a night; everlof/attrapp#1)."""
+    starts, crashes = home_starts(udid, since), home_crashes(since, udid)
+    if crashes and any(start["initialized"] and start["at"] > crashes[-1]["at"] for start in starts):
+        return None
+    failed = 0
+    for start in reversed(starts):
+        if start["initialized"]:
+            break
+        failed += 1
+    if failed >= 3 or len(crashes) >= 2:
+        last = crashes[-1] if crashes else {}
+        return dict(starts=failed, crashes=len(crashes), frames=last.get("frames") or [], why=last.get("why"))
+    return None
+
+
+def home_started(since=0.0):
+    """When a home-screen process last started that was initialized, in any device, since `since`; None if none did."""
+    found = None
+    for path in DEVICES.glob("*/home.ndjson"):
+        try:
+            if path.stat().st_mtime < since:
+                continue
+        except OSError:
+            continue
+        for start in home_starts(path.parent.name, since):
+            if start["initialized"] and (found is None or start["at"] > found):
+                found = start["at"]
+    return found
