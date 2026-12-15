@@ -1,8 +1,8 @@
 # Measurements
 
-Every number the landing page and the README's tables show, as data: [landing.json](landing.json), the page's
-screenshots in [pictures/](pictures), and its clips in [clips/](clips), each film with a still of it. A film is not put
-into the page: the published page has it beside it, and the page opened from disk plays it from here.
+Every number the landing page and the README's tables show, as data: [landing.json](landing.json), and the page's
+screenshots in [pictures/](pictures). [clips/](clips) holds the films the READMEs link to, each with a still of it.
+The publication puts each film beside the page, since GitHub's file view has no player for one.
 
 The [open-source app samples](showcase.md) record source revisions, checked interactions, limitations,
 and credits for the gallery's NetNewsWire and Ice Cubes captures.

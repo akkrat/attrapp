@@ -3,6 +3,7 @@ measurements/ from the runs in evidence/ (site/collect.py). These fail when one 
 import importlib.util
 import json
 import pathlib
+import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -22,15 +23,12 @@ class SiteTests(unittest.TestCase):
                  if not path.exists() or path.read_text() != text]
         self.assertEqual(stale, [], "these lag behind measurements/: run python3 site/build.py")
 
-    def test_a_clip_plays_beside_the_published_page_and_from_measurements_on_disk(self):
-        clips = json.loads((ROOT / "measurements" / "landing.json").read_text()).get("clips", {})
-        page = (ROOT / "site" / "index.html").read_text()
-        for name, clip in clips.items():
-            self.assertTrue((ROOT / "measurements" / clip["file"]).is_file(), clip["file"])
-            self.assertTrue((ROOT / "measurements" / clip["still"]).is_file(), clip["still"])
-            self.assertIn(f'data-clip="{name}"', page)
-            sources = [f'<source src="{name}.mp4"', f'<source src="../measurements/{clip["file"]}"']
-            self.assertLess(page.index(sources[0]), page.index(sources[1]), "the published page's copy comes first")
+    def test_a_film_a_readme_links_to_is_one_the_publication_puts_beside_the_page(self):
+        linked = {name for readme in (ROOT / "README.md", ROOT / "bluetooth" / "claw" / "README.md")
+                  for name in re.findall(r"everlof\.github\.io/attrapp/([\w-]+\.mp4)", readme.read_text())}
+        self.assertTrue(linked)
+        for name in linked:
+            self.assertTrue((ROOT / "measurements" / "clips" / name).is_file(), f"{name} is not in measurements/clips/")
 
     @unittest.skipUnless((ROOT / "site" / "collect.py").exists(), "the collector is only in the lab's own copy")
     def test_another_device_s_helpers_are_not_counted(self):

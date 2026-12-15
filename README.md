@@ -138,7 +138,7 @@ from then on, so the app is not changed or rebuilt.
   app is not changed. It has a folder and a README of its own, [bluetooth/](bluetooth/README.md), with
   [the protocol](bluetooth/PROTOCOL.md) and a checker, enough to write a peripheral in any language.
   For something to play, [Claw Club](bluetooth/claw/README.md) is a claw machine on the Mac with a
-  SwiftUI controller ([a clip](https://everlof.github.io/attrapp/#claw)).
+  SwiftUI controller ([a clip](https://everlof.github.io/attrapp/claw-club.mp4)).
 - **The network.** Every request the app makes, kept as a HAR file from CFNetwork's own record. Answers
   changed while the app runs, a bad network, or a recording played back. `attrapp network DEVICE on`
 - **Motion.** Tilt, turns, walking, steps, floors, a shake, AirPods' head motion and the compass, for

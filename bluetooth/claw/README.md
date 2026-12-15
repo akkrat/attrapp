@@ -1,10 +1,10 @@
 # Claw Club
 
 <p align="center">
-  <a href="https://everlof.github.io/attrapp/#claw"><img src="../../measurements/clips/claw-club.webp" width="640" alt="The cabinet and the controller side by side, both saying Got Bean! after the claw caught the frog"></a>
+  <a href="https://everlof.github.io/attrapp/claw-club.mp4"><img src="../../measurements/clips/claw-club.webp" width="640" alt="The cabinet and the controller side by side, both saying Got Bean! after the claw caught the frog"></a>
 </p>
 <p align="center"><sub>
-  The first win, replayed from the controller's run on the Mac with sound added. <a href="https://everlof.github.io/attrapp/#claw">It plays on the page.</a>
+  The first win, replayed from the controller's run on the Mac with sound added. <a href="https://everlof.github.io/attrapp/claw-club.mp4">Play the clip.</a>
 </sub></p>
 
 An arcade cabinet on the Mac and a SwiftUI controller. The controller scans for a Bluetooth
