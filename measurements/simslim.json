@@ -1,0 +1,23 @@
+{
+  "matched": {
+    "auto": "t88-auto-1",
+    "device": "t88-attrapp-2",
+    "version": "0.17.0"
+  },
+  "legacy": {
+    "run": "slim-reboot-app-2",
+    "version": "0.13.0",
+    "mode": "on",
+    "disabledServices": 168
+  },
+  "upstream": {
+    "version": "0.17.0",
+    "release": "https://github.com/MobAI-App/simslim/releases/tag/v0.17.0",
+    "source": "https://github.com/MobAI-App/simslim/pull/85",
+    "ios": "27.3",
+    "bootMB": { "on": 688, "auto": 491 },
+    "idleSeconds": 30,
+    "secondsAfterQuit": 90,
+    "autoAfterQuitMB": 640
+  }
+}

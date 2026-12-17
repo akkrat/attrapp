@@ -51,24 +51,31 @@ it on.
 
 ## The numbers
 
-One app open in each, on an iPhone 18 Pro with iOS 27.2 and a 64 GB MacBook Pro.
+We ran the same [SwiftUI app](experiments/signals/App/Signals.swift) on two fresh iPhone 18 Pro
+Simulators with iOS 27.2, one with SimSlim auto and one with attrapp. We measured each once, 60 seconds
+after launch, on the same 64 GB MacBook Pro. The regular and shared devices ran a different app in
+earlier tests.
 
 <!-- numbers: written by site/build.py -->
 | | Memory, one app | Processes |
 | --- | ---: | ---: |
 | Regular Simulator | 8.9 GB | 211 |
-| SimSlim | 2.5 GB in the device | 70 |
-| **attrapp device** | **792 MB** | 31 |
+| SimSlim 0.17.0 auto | 2.8 GB | 86 |
+| **attrapp device** | **890 MB** | 36 |
 | **attrapp shared device** | **354 MB** | 14 |
+
+One minute after boot, before installing the app, SimSlim auto used 2.7 GB and attrapp used 1.2 GB.
+[SimSlim 0.17.0](https://github.com/MobAI-App/simslim/releases/tag/v0.17.0) added `auto`, which starts services on demand.
+[MobAI's own measurements](https://github.com/MobAI-App/simslim/pull/85) used iOS 27.3 and different sampling times.
+Our earlier 2.5 GB result used SimSlim 0.13.0 with the fixed `on` profile, a different app and a device-only count.
 
 In the shared device each app after the first added 34 to 44 MB: 5 copies of one app were 510 MB in all, where the device with none was 305 MB.
 <!-- /numbers -->
 
-Memory is the physical footprint of every process involved, added up: everything in the device, plus
-CoreSimulator's helpers on the Mac. SimSlim's figure covers the device only.
+The table adds up the physical footprints of the processes in the device and CoreSimulator's helpers
+on the Mac. In both new runs we counted the device's launchd_sim, render server and three Metal hosts.
 
-These figures are read from recorded runs, not typed in. The landing page,
-[site/index.html](site/index.html), has all of them, down to each process.
+You can inspect each process from our runs on the [comparison page](https://everlof.github.io/attrapp/).
 
 ## What a device weighs as an agent uses it
 

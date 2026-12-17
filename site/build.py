@@ -5,9 +5,9 @@
                                     site/og.png, the picture a link to the page shows where it is shared
     python3 site/build.py --check   say which of them do not match measurements/, without writing
 
-measurements/landing.json holds every number the page shows, and measurements/pictures/ its screenshots; site/collect.py
-writes both from the runs in evidence/ on the Mac that made them. This needs neither evidence/ nor that Mac, so the
-page can be made again wherever the repository is. The numbers go into the JSON block of site/index.html, the pictures
+site/collect.py writes measurements/landing.json and measurements/pictures/ from the lab's own runs in evidence/.
+measurements/simslim.json records the profile used and a separate upstream benchmark. The page can be made again
+wherever the repository is. The numbers go into the JSON block of site/index.html, the pictures
 into it as data: URLs, so the page opens from disk with nothing beside it. scripts/test_site.py fails when the page or
 the README's tables differ from what this would write. Pictures need Pillow; the rest does not.
 """
@@ -29,10 +29,6 @@ BEGIN, END = '<script type="application/json" id="lab-data">', "</script>"
 NUMBERS = "<!-- numbers: written by site/build.py -->", "<!-- /numbers -->"
 COSTS = "<!-- costs: written by site/build.py -->", "<!-- /costs -->"
 
-# What the page compares, and beside it for the README's table the shared device.
-TRIO = [("stock", "Regular Simulator", False), ("simslim", "SimSlim", False), ("device", "attrapp", True)]
-WAYS = [("stock", "Regular Simulator", False), ("simslim", "SimSlim", False), ("device", "attrapp device", True),
-        ("exact", "attrapp shared device", True)]
 PAGE_LEAVES_OUT = ("floor", "preview")               # measured and kept for the notes; the page compares three
 README_STRIP = ("gomap-map", "wikipedia-article", "pocket-casts-podcast", "fsnotes-editor")
 # The steps of the costs journey that the page and the README show, in their words; the others stay in the data.
@@ -41,7 +37,23 @@ COST_STEPS = {"booted": "Booted", "open-later": "The app open", "asked": "The ap
 
 
 def load():
-    return json.loads(DATA.read_text())
+    data = json.loads(DATA.read_text())
+    data["simslim"] = json.loads((MEASUREMENTS / "simslim.json").read_text())
+    matched = data["simslim"]["matched"]
+    for variant, label in (("simslim", data["simslim"]["legacy"]["run"]), ("auto", matched["auto"]), ("device", matched["device"])):
+        if label != data["runs"][variant][0]["id"]:
+            raise ValueError(f"Check measurements/simslim.json for the new {variant} run")
+    return data
+
+
+def comparisons(data, shared=False):
+    """The charts show three options. The README table adds the shared device."""
+    version = data["simslim"]["matched"]["version"]
+    rows = [("stock", "Regular Simulator", False), ("auto", f"SimSlim {version} auto" if shared else "SimSlim auto", False),
+            ("device", "attrapp device" if shared else "attrapp", True)]
+    if shared:
+        rows.append(("exact", "attrapp shared device", True))
+    return rows
 
 
 def total(run):
@@ -58,7 +70,8 @@ def page_data(data):
     shots = {name: {"run": picture["run"], "width": picture["width"], "height": picture["height"],
                     "src": "data:image/webp;base64," + base64.b64encode((MEASUREMENTS / picture["file"]).read_bytes()).decode()}
              for name, picture in data["pictures"].items()}
-    return {"built": data["collected"], "runs": {variant: entries for variant, entries in data["runs"].items() if variant not in PAGE_LEAVES_OUT},
+    return {"built": data["collected"], "simslim": data["simslim"],
+            "runs": {variant: entries for variant, entries in data["runs"].items() if variant not in PAGE_LEAVES_OUT},
             "installations": data["installations"], "blind": data["blind"], "bluetooth": data["bluetooth"], "costs": cost_steps(data), "shots": shots}
 
 
@@ -75,7 +88,7 @@ def chart(data, dark):
     width, left, right, top, step, bar = 880, 168, 190, 14, 46, 18
     span = width - left - right
     items = [(name, ours_, *total(data["runs"][variant][0]), data["runs"][variant][0]["mac"] is None)
-             for variant, name, ours_ in TRIO]
+             for variant, name, ours_ in comparisons(data)]
     most = max(mb for _, _, mb, _, _ in items)
     font = "font-family=\"-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif\""
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{top * 2 + step * len(items)}" '
@@ -99,11 +112,19 @@ def chart(data, dark):
 def numbers(data):
     """The README's table of one app in each."""
     lines = ["| | Memory, one app | Processes |", "| --- | ---: | ---: |"]
-    for variant, name, ours in WAYS:
+    for variant, name, ours in comparisons(data, shared=True):
         run = data["runs"][variant][0]
         mb, count = total(run)
         memory = megabytes(mb) + (" in the device" if run["mac"] is None and run["device"] else "")
         lines.append(f"| **{name}** | **{memory}** | {count} |" if ours else f"| {name} | {memory} | {count} |")
+    legacy, upstream = data["simslim"]["legacy"], data["simslim"]["upstream"]
+    boot_auto, boot_device = (megabytes(total(data["runs"][key][1])[0]) for key in ("auto", "device"))
+    old = megabytes(total(data["runs"]["simslim"][0])[0])
+    lines += ["", f"One minute after boot, before installing the app, SimSlim auto used {boot_auto} and attrapp used {boot_device}.",
+              f"[SimSlim {upstream['version']}]({upstream['release']}) added `auto`, which starts services on demand.",
+              f"[MobAI's own measurements]({upstream['source']}) used iOS {upstream['ios']} and different sampling times.",
+              f"Our earlier {old} result used SimSlim {legacy['version']} with the fixed `{legacy['mode']}` profile, "
+              "a different app and a device-only count."]
     steps = [sum(step[kind] for kind in ("app", "lab", "ios", "mac")) for step in data["installations"]["steps"]]
     added = [after - before for before, after in zip(steps[1:], steps[2:])]
     lines += ["", f"In the shared device each app after the first added {min(added):.0f} to {max(added):.0f} MB: "
@@ -213,7 +234,7 @@ def og_image(data, scale=2):
     text(left - 5, 254, f"cost {round(most / 1000)} GB.", headline, ink, -0.045)
     label, value, note = face(28, 500, 20), face(32, 700, 24), face(21, 450, 16)
     start, finish = 340, 930
-    for index, (variant, name, ours) in enumerate(TRIO):
+    for index, (variant, name, ours) in enumerate(comparisons(data)):
         run = data["runs"][variant][0]
         mb = total(run)[0]
         y = 440 + index * 54
@@ -251,7 +272,7 @@ def main():
     # the Bluetooth stand-in's own README: the same app as it is in a Simulator, and with the library in it
     strip([name for name in data["pictures"] if name.startswith("bluetooth-")]).save(BLUETOOTH / "pulse.webp", "WEBP", quality=84, method=6)
     counts = {variant: [len((run["device"] or []) + (run["mac"] or [])) for run in entries] for variant, entries in page_data(data)["runs"].items()}
-    print(f"{PAGE.relative_to(ROOT)}, README.md, docs/img, bluetooth/pulse.webp from {DATA.relative_to(ROOT)} of {data['collected']}; "
+    print(f"{PAGE.relative_to(ROOT)}, README.md, docs/img, bluetooth/pulse.webp from measurements/ (lab runs collected {data['collected']}); "
           f"processes per run {counts}")
 
 
