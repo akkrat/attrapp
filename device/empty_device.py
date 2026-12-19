@@ -218,14 +218,14 @@ def launch_job(path):
     return _JOBS[key]
 
 
-def jobs(udid):
+def jobs(udid, *, runtime_root=None):
     """Every launch job the runtime and the device define: {label: program}.
 
     LaunchAngels are the processes that draw system interface for others: the keyboard (InputUI), accessibility,
     sheets of other apps. The device's launchd starts one when somebody looks its Mach service up, and UIKit
     in a home-screen process does look up the keyboard's.
     """
-    root = pathlib.Path(runtimes.newest()[0])
+    root = pathlib.Path(runtime_root or runtimes.newest()[0])
     data = pathlib.Path.home() / "Library/Developer/CoreSimulator/Devices" / udid / "data"
     found = {}
     for folder in (root / "System/Library/LaunchDaemons", root / "System/Library/LaunchAgents", root / "System/Library/LaunchAngels", data / "Library/LaunchDaemons"):
@@ -255,7 +255,7 @@ NOT_ON_DEMAND = ("com.apple.dasd", "com.apple.PosterBoard", "com.apple.Accessibi
 ASKED_FOR = ("com.apple.calaccessd", "com.apple.contactsd")
 
 
-def on_demand(udid, events=True, asked=True):
+def on_demand(udid, events=True, asked=True, *, runtime_root=None):
     """The launch jobs that start only when they are asked for: {label: "service" or "event"}.
 
     A job of the device that is switched off has no Mach service at all, and whoever looks it up is told
@@ -265,7 +265,7 @@ def on_demand(udid, events=True, asked=True):
     "event": something in the device has to post that event first; without it, those of ASKED_FOR unless `asked`
     is false, as where lazy_copies stand in for them (TODO T38).
     """
-    root = pathlib.Path(runtimes.newest()[0])
+    root = pathlib.Path(runtime_root or runtimes.newest()[0])
     data = pathlib.Path.home() / "Library/Developer/CoreSimulator/Devices" / udid / "data"
     found = {}
     for folder in (root / "System/Library/LaunchDaemons", root / "System/Library/LaunchAgents", root / "System/Library/LaunchAngels", data / "Library/LaunchDaemons"):
@@ -306,11 +306,11 @@ FRAMEWORK_DAEMONS = ("com.apple.assetsd", "com.apple.geod", "com.apple.storekitd
                      "com.apple.sharingd", "com.apple.FileProvider", "com.apple.mediaremoted")
 
 
-def lazy_copies(besides=(), only=FRAMEWORK_DAEMONS):
+def lazy_copies(besides=(), only=FRAMEWORK_DAEMONS, *, runtime_root=None):
     """{label: job} for each launch daemon of the runtime that has a Mach service and starts by itself or on events,
     as its copy that starts only when asked for: those `only` names, or with None all of them; none for the labels
     `besides`, which are on as they are."""
-    root = pathlib.Path(runtimes.newest()[0])
+    root = pathlib.Path(runtime_root or runtimes.newest()[0])
     found = {}
     for path in sorted((root / "System/Library/LaunchDaemons").glob("*.plist")):
         try:
@@ -704,7 +704,7 @@ def display_shapes():
     return json.loads(kept.read_text())
 
 
-def build_shell(folder, entitlements):
+def build_shell(folder, entitlements, *, shapes=None):
     """homescreen.m with its identity, entitlements, service domains and the display shapes built in."""
     folder.mkdir(parents=True)                   # a label is used once
     (folder / "entitlements.plist").write_bytes(plistlib.dumps(entitlements, fmt=plistlib.FMT_XML))
@@ -715,7 +715,8 @@ def build_shell(folder, entitlements):
         "CFBundleInfoDictionaryVersion": "6.0", "CFBundleVersion": "1", "MinimumOSVersion": "17.0", "UIDeviceFamily": [1],
         "BSServiceDomains": SHELL_DOMAINS,
         # UIKit asks this class of the home-screen process what its own screen is like, as it asks SpringBoard's.
-        "UIApplicationInitializationContextFactoryClass": "HomeScreenContext", "SimulacrumDisplayShapes": display_shapes()}, fmt=plistlib.FMT_XML))
+        "UIApplicationInitializationContextFactoryClass": "HomeScreenContext",
+        "SimulacrumDisplayShapes": display_shapes() if shapes is None else shapes}, fmt=plistlib.FMT_XML))
     subprocess.run(["/usr/bin/xcrun", "--sdk", "iphonesimulator", "clang", "-target", "arm64-apple-ios17.0-simulator", "-fobjc-arc", "-Wall", "-Werror",
                     "-framework", "UIKit", "-framework", "Foundation", "-framework", "CoreGraphics", "-framework", "QuartzCore", "-framework", "IOSurface",
                     "-framework", "CoreImage", f"-Wl,-sectcreate,__TEXT,__entitlements,{folder / 'entitlements.plist'}", f"-Wl,-sectcreate,__TEXT,__info_plist,{folder / 'Info.plist'}",

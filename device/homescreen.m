@@ -99,6 +99,7 @@
 - (void)setSenderDescriptors:(NSSet *)descriptors;
 - (void)setToken:(id)token;
 - (instancetype)initWithPID:(int)pid token:(id)token;
+- (void)setPid:(int)pid;
 - (id)dispatchDiscreteEventsForReason:(NSString *)reason withRules:(NSArray *)rules;
 - (id)dispatchKeyCommandsForReason:(NSString *)reason withRule:(id)rule;
 - (id)deferEventsMatchingPredicate:(id)predicate toTarget:(id)target withReason:(NSString *)reason;
@@ -1990,6 +1991,20 @@ static void EndIdleDaemons(void) {
 // (MediaKey). Other buttons go on as before.
 static NSArray *systemRoutes;                        // backboardd keeps the rules while these are held
 
+// iOS 18 exposes the PID and token on the mutable target. Freeze both
+// before passing the target to the same delivery manager used on iOS 27.
+static id EventTarget(int pid, id token) {
+    Class target = NSClassFromString(@"BKSHIDEventDeferringTarget");
+    if ([target instancesRespondToSelector:@selector(initWithPID:token:)])
+        return [[target alloc] initWithPID:pid token:token];
+    id mutable = [NSClassFromString(@"BKSMutableHIDEventDeferringTarget") new];
+    if (![mutable respondsToSelector:@selector(setPid:)] || ![mutable respondsToSelector:@selector(setToken:)])
+        [NSException raise:NSInternalInconsistencyException format:@"No compatible HID event target"];
+    [mutable setPid:pid];
+    [mutable setToken:token];
+    return [mutable copy];
+}
+
 static void RouteSystemButtons(UIWindow *window) {
     @try {
         id manager = [NSClassFromString(@"BKSHIDEventDeliveryManager") sharedInstance];
@@ -2003,7 +2018,7 @@ static void RouteSystemButtons(UIWindow *window) {
         unsigned int context = [window respondsToSelector:NSSelectorFromString(@"_contextId")]
             ? ((unsigned int (*)(id, SEL))[window methodForSelector:NSSelectorFromString(@"_contextId")])(window, NSSelectorFromString(@"_contextId")) : 0;
         id token = [NSClassFromString(@"BKSHIDEventDeferringToken") tokenForIdentifierOfCAContext:context];
-        id target = [[NSClassFromString(@"BKSHIDEventDeferringTarget") alloc] initWithPID:getpid() token:token];
+        id target = EventTarget(getpid(), token);
         id deferred = [manager deferEventsMatchingPredicate:start toTarget:target withReason:@"attrapp system buttons"];
         systemRoutes = @[dispatched ?: NSNull.null, deferred ?: NSNull.null];
         Say(@"system buttons routed", @{@"context": @(context), @"held": @(dispatched && deferred)});
@@ -3498,7 +3513,7 @@ static const double MostPicturesASecond = 120, FewestPicturesASecond = 0.1;
             id predicate = [NSClassFromString(@"BKSMutableHIDEventDeferringPredicate") new];
             [predicate setEnvironment:environment];
             [predicate setToken:KeyboardToken(KeyboardStart)];
-            id target = [[NSClassFromString(@"BKSHIDEventDeferringTarget") alloc] initWithPID:front.intValue token:KeyboardToken(string)];
+            id target = EventTarget(front.intValue, KeyboardToken(string));
             keyboardLink = [[NSClassFromString(@"BKSHIDEventDeliveryManager") sharedInstance] deferEventsMatchingPredicate:predicate toTarget:target withReason:@"attrapp link"];
             linked = string;
         }
@@ -3875,6 +3890,10 @@ int main(int argc, char **argv) {
             initialize = dlsym(RTLD_DEFAULT, "FBSystemShellInitialize");
         }
         if (!initialize) { Say(@"no FBSystemShellInitialize", @""); return 1; }
+        // On 18.6 backboardd retires managed processes on startup. Give it
+        // time to register before FrontBoard creates its system assertion.
+        if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 18)
+            [NSThread sleepForTimeInterval:0.35];
         static id kept;
         kept = initialize(^(NSObject *shellOptions) { Say(@"shell options", Short(shellOptions)); });
         Say(@"shell initialized", @{@"shell": Short(kept), @"megabytes": @(Megabytes())});

@@ -152,15 +152,17 @@ def find(model=MODEL):
     return (found[0]["udid"], found[0]["state"]) if found else (None, None)
 
 
-def home_screen(tool):
+def home_screen(tool, *, display_table=None):
     """The home-screen process, built once for each state of its source: a build is never written over."""
-    shapes = json.dumps(tool.display_shapes(), sort_keys=True).encode()
+    table = tool.display_shapes() if display_table is None else display_table
+    shapes = json.dumps(table, sort_keys=True).encode()
     mark = hashlib.sha256((ROOT / "device/homescreen.m").read_bytes() + Path(tool.__file__).read_bytes() + shapes).hexdigest()[:12]
     folder = ROOT / "build" / f"homescreen-shared-{mark}"
     if not (folder / "SpringBoard").exists():
         # Built beside its place and moved there whole, so that a build that was cut short is never taken for one.
         mine = folder.with_name(f"{folder.name}.{os.getpid()}")
-        tool.build_shell(mine, {**{name: True for name in tool.SHELL_ENTITLEMENTS}, **tool.SHELL_ENTITLEMENT_VALUES})
+        tool.build_shell(mine, {**{name: True for name in tool.SHELL_ENTITLEMENTS}, **tool.SHELL_ENTITLEMENT_VALUES},
+                         **({"shapes": table} if display_table is not None else {}))
         try:
             mine.rename(folder)
         except OSError:
