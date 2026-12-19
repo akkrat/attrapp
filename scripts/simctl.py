@@ -1851,6 +1851,16 @@ def make_light(name, level=None):
     """`attrapp light DEVICE [LEVEL]`: what a device is, or the device made light, or with `off` a whole Simulator again."""
     udid = resolve(name)
     device = udid and simulator(udid)
+    if udid and level == "empty" and os.environ.get("ATTRAPP_IOS_18_6") == "1":
+        # A clone can return its UDID before its own device.plist is ready.
+        # Never configure the template or a still-creating copy. Leave a
+        # booted device to the normal shut-down check instead of waiting.
+        deadline = time.monotonic() + 30
+        while not device or device.get("UDID") != udid or device.get("state") in (None, 0):
+            if time.monotonic() >= deadline:
+                raise ValueError(f"Simulator clone {udid} has not finished registering")
+            time.sleep(0.2)
+            device = simulator(udid)
     if not device:
         raise ValueError(f"no one Simulator device is called {name}")
     if level == "off":

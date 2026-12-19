@@ -63,6 +63,30 @@ LEVELS = ("slim", "empty")
 # The one runtime a device has been booted light on, at either level. SimSlim's own notes say that a list of
 # this kind does not hold on iOS 17 and 18.3; nothing older than 27.2 is installed here to try.
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+IOS_18_6 = "com.apple.CoreSimulator.SimRuntime.iOS-18-6"
+IPHONE_15_PRO = "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro"
+# Attrapp's iPhone 15 Pro cutout table entry (393 x 852 points, screen type
+# 21). A dedicated build must not take geometry from the newest installed OS.
+SHAPES_15_PRO = {"21": "{{134, 11.333333333333334}, {125, 36.666666666666664}}"}
+
+
+def _ios18_root(device, level):
+    """Resolve the selected runtime before any launch settings are changed."""
+    if (device.get("runtime"), device.get("deviceType"), level) != (IOS_18_6, IPHONE_15_PRO, "empty"):
+        raise ValueError("The iOS 18.6 opt-in requires an iPhone 15 Pro and the empty level")
+    info = json.loads(subprocess.check_output(
+        ["/usr/bin/xcrun", "simctl", "list", "runtimes", "-j"], timeout=30))
+    choices = [r for r in info["runtimes"] if r.get("identifier") == IOS_18_6 and r.get("isAvailable")
+               and r.get("version") == "18.6" and r.get("buildversion") == "22G86"]
+    if len(choices) != 1 or not choices[0].get("runtimeRoot"):
+        raise ValueError("Expected one available iOS 18.6 runtime, build 22G86")
+    root = Path(choices[0]["runtimeRoot"])
+    daemons = root / "System/Library/LaunchDaemons"
+    if not root.is_absolute() or not all((daemons / f"{label}.plist").is_file()
+                                         for label in ("com.apple.SpringBoard", "com.apple.configd_sim")):
+        raise ValueError("Missing iOS 18.6 runtime launch jobs")
+    return root
+
 # What may be booted empty: every iPhone, since the evening of 6 December 2026 (an
 # agent's iPhone 17 had been made slim, 4.2 GB against 1.9; agent-experiment-10). The home-screen process asks
 # SpringBoard's tables for a model's screen and has every model's cut-out built in. Run empty: the 18 Pro and the
@@ -166,7 +190,10 @@ def _apply_held(udid, level):
         raise ValueError(f"CoreSimulator has no device {udid}")
     if device.get("state") != 1:
         raise ValueError(f"{device.get('name')} is not shut down; a device's list of jobs is read when it boots")
-    if device.get("runtime") != RUNTIME:
+    root = None
+    if os.environ.get("ATTRAPP_IOS_18_6") == "1":
+        root = _ios18_root(device, level)
+    elif device.get("runtime") != RUNTIME:
         raise ValueError(f"{device.get('name')} runs {str(device.get('runtime')).rsplit('.', 1)[-1]}; only iOS 27.2 has been booted light")
     asked = level
     if level == "empty" and not empty_model(device.get("deviceType")):
@@ -188,7 +215,8 @@ def _apply_held(udid, level):
     # SpringBoard off, a device with no home screen at all (review of 10 December). `_remove` puts it back from here.
     _write(pending(udid), (json.dumps(dict(since=time.time(), previousSwitches=_encoded(before))) + "\n").encode())
     try:
-        made = _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer, written, watch, before)
+        made = _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer, written, watch, before,
+                      runtime_root=root)
     except BaseException:
         for path in reversed(written):
             path.unlink(missing_ok=True)
@@ -200,7 +228,8 @@ def _apply_held(udid, level):
     return made
 
 
-def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer, written, watch=True, before=None):
+def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer, written, watch=True, before=None,
+           *, runtime_root=None):
     """The writing of `apply`; every file it writes goes into `written` before it is written."""
     switches(udid).parent.mkdir(parents=True, exist_ok=True)
     if level == "slim":
@@ -209,13 +238,15 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
                 + ("; it is not almost empty, which only an iPhone on iOS 27.2 can be" if asked == "empty" else ""))
     else:
         tool = shared_device.lab()
+        runtime = {"runtime_root": runtime_root} if runtime_root else {}
+        layout = {"display_table": SHAPES_15_PRO} if runtime_root else {}
         folder = DEVICES / udid
         folder.mkdir(parents=True, exist_ok=True)
         job = home_job(udid, tool)
         job.parent.mkdir(parents=True, exist_ok=True)
         written.append(job)
         _write(job, plistlib.dumps({
-            "Label": tool.HOME_IDENTIFIER, "Program": str(shared_device.home_screen(tool)), "RootedSimulatorPath": True, "ProgramArguments": ["SpringBoard"],
+            "Label": tool.HOME_IDENTIFIER, "Program": str(shared_device.home_screen(tool, **layout)), "RootedSimulatorPath": True, "ProgramArguments": ["SpringBoard"],
             "MachServices": {name: True for name in (*tool.SHELL_SERVICES, *([tool.KEYBOARD_SERVICE] if keyboard else []),
                                                      *(tool.NOTIFICATION_SERVICES if notifications else ()), tool.ALERT_SERVICE)},
             "RunAtLoad": True, "POSIXSpawnType": "App",
@@ -228,10 +259,14 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
                                      **({"HOMESCREEN_IDLE_EXIT": str(idle_exit)} if idle_exit > 0 else {}), "HOMESCREEN_ALERTS": answer},
             "StandardOutPath": str(folder / "home.ndjson"), "StandardErrorPath": str(folder / "home-stderr.txt")}, fmt=plistlib.FMT_XML))
         keep = {*tool.APP_JOBS, *tool.STATUS_JOBS, *tool.LOG_JOBS, *TEST_JOBS, tool.HOME_IDENTIFIER, *(tool.KEYBOARD_JOBS if keyboard else ()),
-                *(tool.NOTIFICATION_JOBS if notifications else ()), *(tool.on_demand(udid, events=False, asked=False) if lazy else ())}
+                *(tool.NOTIFICATION_JOBS if notifications else ()), *(tool.on_demand(udid, events=False, asked=False, **runtime) if lazy else ())}
+        if runtime_root:
+            # Without NetworkInformation_sim, iOS 18.6 keeps asking for dictation
+            # availability when a text field gets focus and never becomes idle.
+            keep.add("com.apple.configd_sim")
         if lazy and not watch:                       # the launcher is among the jobs left on to be asked for
             keep -= set(tool.WATCH_LAUNCHER)
-        for label, copy in (tool.lazy_copies(besides=keep) if lazy else {}).items():
+        for label, copy in (tool.lazy_copies(besides=keep, **runtime) if lazy else {}).items():
             written.append(job.parent / f"{label}.plist")
             _write(job.parent / f"{label}.plist", plistlib.dumps(copy, fmt=plistlib.FMT_XML))
             keep.add(label)
@@ -245,7 +280,9 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
                 own.add(plistlib.loads(path.read_bytes()).get("Label"))
             except (OSError, ValueError):
                 continue
-        off = {label: label not in keep and label not in own for label in tool.jobs(udid)}
+        off = {label: label not in keep and label not in own for label in tool.jobs(udid, **runtime)}
+        if runtime_root and (off.get("com.apple.SpringBoard") is not True or off.get("com.apple.configd_sim") is not False):
+            raise ValueError("Unexpected iOS 18.6 launch job selection")
         told = str(settings.value("simctl.lightNotificationAnswer"))
         said = (f"almost nothing of iOS runs in it: {sum(off.values())} jobs are off and the lab's home-screen process is in SpringBoard's place. "
                 + ("Keys typed in a test reach the app; none of the system's own screens are there" if keyboard

@@ -1613,6 +1613,71 @@ class LightTests(Folders):
         super().setUp()
         self.simulator(PRO, "Work phone", "iPhone-17-Pro")
 
+    def test_ios18_waits_for_the_clones_own_record_before_writing(self):
+        os.environ["ATTRAPP_IOS_18_6"] = "1"
+        ready = dict(UDID=PRO, name="Trial clone", state=1)
+        states = [None, dict(ready, UDID=PAD), dict(ready, state=0), ready]
+        with (patch.object(simctl, "simulator", side_effect=states),
+              patch.object(time, "sleep") as wait, patch.object(light_device, "apply") as apply):
+            self.assertEqual(simctl.make_light(PRO, "empty")["name"], "Trial clone")
+            self.assertEqual(wait.call_count, 3)
+            apply.assert_called_once_with(PRO, "empty")
+
+    def test_ios18_registration_has_a_deadline_and_does_not_change_other_calls(self):
+        with (patch.object(simctl, "simulator", return_value=None),
+              patch.object(time, "monotonic", side_effect=[5, 36]), patch.object(light_device, "apply") as apply):
+            with self.assertRaisesRegex(ValueError, "no one Simulator"):
+                simctl.make_light(PRO, "empty")
+            os.environ["ATTRAPP_IOS_18_6"] = "1"
+            with self.assertRaisesRegex(ValueError, "registering"):
+                simctl.make_light(PRO, "empty")
+            with self.assertRaisesRegex(ValueError, "no one Simulator"):
+                simctl.make_light(PRO, "off")
+            apply.assert_not_called()
+
+    def test_ios18_requires_explicit_supported_device_and_build(self):
+        self.simulator(PRO, "Test phone", "iPhone-15-Pro", runtime=light_device.IOS_18_6)
+        with self.assertRaisesRegex(ValueError, "only iOS 27.2"):
+            light_device.apply(PRO, "empty")
+        os.environ["ATTRAPP_IOS_18_6"] = "1"
+        with self.assertRaisesRegex(ValueError, "empty level"):
+            light_device.apply(PRO, "slim")
+        with patch.object(subprocess, "check_output", return_value=b'{"runtimes":[]}'):
+            with self.assertRaisesRegex(ValueError, "22G86"):
+                light_device.apply(PRO, "empty")
+        self.simulator(PRO, "Other phone", "iPhone-15", runtime=light_device.IOS_18_6)
+        with self.assertRaisesRegex(ValueError, "iPhone 15 Pro"):
+            light_device.apply(PRO, "empty")
+        self.assertFalse(light_device.switches(PRO).exists())
+        self.assertIsNone(light_device.state(PRO))
+
+    def test_ios18_uses_selected_root_and_keeps_keyboard_network_service(self):
+        self.simulator(PRO, "Test phone", "iPhone-15-Pro", runtime=light_device.IOS_18_6)
+        os.environ["ATTRAPP_IOS_18_6"] = "1"
+        root = self.root / "18.6"
+        jobs = root / "System/Library/LaunchDaemons"
+        jobs.mkdir(parents=True)
+        for name in ("com.apple.SpringBoard", "com.apple.configd_sim"):
+            (jobs / (name + ".plist")).write_bytes(plistlib.dumps({"Label": name}))
+        target = dict(identifier=light_device.IOS_18_6, version="18.6", isAvailable=True,
+                      buildversion="22G86", runtimeRoot=str(root))
+        runtime_list = json.dumps(dict(runtimes=[dict(target, version="27.3", runtimeRoot="/unused"), target]))
+        lab = shared_device.lab()
+        old = plistlib.dumps({"existing": True})
+        switches = light_device.switches(PRO)
+        switches.parent.mkdir(parents=True, exist_ok=True)
+        switches.write_bytes(old)
+        with (patch.object(subprocess, "check_output", return_value=runtime_list),
+              patch.object(lab.runtimes, "newest", side_effect=AssertionError("Wrong runtime")),
+              patch.object(shared_device, "home_screen", return_value=Path("/built/shell")) as build):
+            self.assertEqual(light_device.apply(PRO, "empty")["level"], "empty")
+            build.assert_called_once_with(lab, display_table=light_device.SHAPES_15_PRO)
+            off = plistlib.loads(switches.read_bytes())
+            self.assertTrue(off["com.apple.SpringBoard"])
+            self.assertFalse(off["com.apple.configd_sim"])
+            self.assertTrue(light_device.remove(PRO))
+            self.assertEqual(switches.read_bytes(), old)
+
     def create(self, made=None, **environment):
         """`simctl create` as the stand-in gets it, with Apple's simctl stood in for: the code, what Apple's was asked, stdout, stderr."""
         made = made or subprocess.CompletedProcess([], 0, stdout=PRO + "\n")
