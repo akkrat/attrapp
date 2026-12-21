@@ -296,6 +296,40 @@ def on_demand(udid, events=True, asked=True, *, runtime_root=None):
 # processes, widgets and Live Activities among them (asks-empty-14). So FRAMEWORK_DAEMONS are copied, the ones an
 # app's own frameworks ask for, and a daemon they ask for in turn finds nothing there unless it is one of them.
 LAZY_LABEL = "dev.scratch.simulacrum.lazy."
+OPT_LABEL = "dev.scratch.simulacrum.opt."
+TURBO_ENV = {
+    "CA_DISABLE_RENDER": "1",
+    "MTL_MAX_COMPILER_PROCESSES": "1",
+    "MallocSpaceEfficient": "1",
+    "MallocAggressiveMadvise": "1",
+    "MallocMaxMagazines": "1",
+    "MallocLargeCache": "0",
+    "MallocNanoZone": "0",
+    "JSC_useDFGJIT": "0",
+    "JSC_useFTLJIT": "0",
+    "ATTRAPP_TURBO_UI": "1",
+}
+TURBO_FRAMEBUFFER_CONFIG = {"renderer": "none", "gpuType": "lowPower"}
+TURBO_PREFS = {
+    "com.apple.assistant.support.plist": {
+        "Assistant Enabled": False,
+        "Dictation Enabled": False,
+        "Search Queries Data Sharing Status": 2,
+    },
+    "com.apple.Preferences.plist": {
+        "KeyboardDictationEnabled": False,
+        "KeyboardAutocorrection": False,
+        "KeyboardPrediction": False,
+        "KeyboardCheckSpelling": False,
+        "KeyboardAutoDot": False,
+        "KeyboardCapsLock": False,
+        "KeyboardInlinePrediction": False,
+    },
+    "com.apple.Accessibility.plist": {
+        "ReduceMotionEnabled": True,
+        "EnhancedBackgroundContrastEnabled": True,
+    },
+}
 NEVER_COPIED = (*NOT_ON_DEMAND, "com.apple.SpringBoard")
 # sharingd for the share sheet, which an app and the sheet's view service ask for at com.apple.sharing.sharesheet, and
 # the file provider daemon, which the photo and document pickers ask for (views-empty-2). mediaremoted for an app's
@@ -328,6 +362,31 @@ def lazy_copies(besides=(), only=FRAMEWORK_DAEMONS, *, runtime_root=None):
             if copy["MachServices"]:
                 copy["Label"] = LAZY_LABEL + label
                 found[copy["Label"]] = copy
+    return found
+
+
+def override_jobs(labels, extra_env, *, runtime_root=None):
+    """{new_label: (original_label, job)} for each kept runtime launch job, adding `extra_env`."""
+    root = pathlib.Path(runtime_root or runtimes.newest()[0])
+    wanted = set(labels)
+    found = {}
+    for folder in (root / "System/Library/LaunchDaemons", root / "System/Library/LaunchAgents", root / "System/Library/LaunchAngels"):
+        for path in sorted(folder.glob("*.plist")) if folder.exists() else []:
+            try:
+                job = launch_job(path)
+            except Exception:
+                continue
+            label = job.get("Label")
+            if not label or label not in wanted or label in NEVER_COPIED:
+                continue
+            copy = dict(job)
+            new_label = OPT_LABEL + label
+            copy["Label"] = new_label
+            env = dict(copy.get("EnvironmentVariables") or {})
+            env.update(extra_env)
+            copy["EnvironmentVariables"] = env
+            found[new_label] = (label, copy)
+            wanted.discard(label)
     return found
 
 
@@ -722,6 +781,17 @@ def build_shell(folder, entitlements, *, shapes=None):
                     "-framework", "CoreImage", f"-Wl,-sectcreate,__TEXT,__entitlements,{folder / 'entitlements.plist'}", f"-Wl,-sectcreate,__TEXT,__info_plist,{folder / 'Info.plist'}",
                     str(ROOT / "device/homescreen.m"), "-o", str(folder / "SpringBoard")], check=True)
     return folder / "SpringBoard"
+
+
+def build_turbo_ui(folder):
+    """Compile device/turbo_ui.m into an iOS Simulator dylib injected into apps under turbo mode."""
+    folder.mkdir(parents=True)
+    output = folder / "attrapp-turbo-ui.dylib"
+    subprocess.run(["/usr/bin/xcrun", "--sdk", "iphonesimulator", "clang", "-target", "arm64-apple-ios17.0-simulator",
+                    "-dynamiclib", "-fobjc-arc", "-O2", "-Wall", "-Werror",
+                    "-framework", "UIKit", "-framework", "QuartzCore",
+                    str(ROOT / "device/turbo_ui.m"), "-o", str(output)], check=True)
+    return output
 
 
 class TooHeavy(Exception):

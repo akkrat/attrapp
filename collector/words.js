@@ -41,6 +41,7 @@ export default {
   "lightNotificationAnswer",
   "lightNotifications",
   "lightPermissionAnswer",
+  "lightTurbo",
   "lightWatch",
   "mac",
   "macOS",

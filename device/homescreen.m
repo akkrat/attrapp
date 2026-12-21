@@ -49,7 +49,51 @@
 #import <sys/socket.h>
 #import <sys/sysctl.h>
 #import <sys/un.h>
+#import <sys/wait.h>
 #import <xpc/xpc.h>
+
+extern char **environ;
+static void Say(NSString *step, id detail);
+
+static BOOL TurboMode(void) {
+    const char *flag = getenv("HOMESCREEN_TURBO");
+    return flag && strcmp(flag, "1") == 0;
+}
+
+static void ApplyTurboEnvironment(void) {
+    if (!TurboMode()) return;
+    const char *root = getenv("SIMULATOR_ROOT");
+    if (!root || !*root) return;
+    NSString *launchctl = [@(root) stringByAppendingPathComponent:@"bin/launchctl"];
+    if (![NSFileManager.defaultManager isExecutableFileAtPath:launchctl]) return;
+    typedef int (*spawn_fn)(pid_t *, const char *, const void *, const void *, char *const[], char *const[]);
+    spawn_fn spawn = (spawn_fn)dlsym(RTLD_DEFAULT, "posix_spawn");
+    if (!spawn) return;
+    const char *stripFx = getenv("ATTRAPP_STRIP_FX");
+    const char *args[32];
+    int n = 0;
+    args[n++] = "launchctl";
+    args[n++] = "setenv";
+    args[n++] = "CA_DISABLE_RENDER";          args[n++] = "1";
+    args[n++] = "MTL_MAX_COMPILER_PROCESSES"; args[n++] = "1";
+    args[n++] = "MallocSpaceEfficient";       args[n++] = "1";
+    args[n++] = "MallocAggressiveMadvise";    args[n++] = "1";
+    args[n++] = "MallocMaxMagazines";         args[n++] = "1";
+    args[n++] = "MallocLargeCache";           args[n++] = "0";
+    args[n++] = "MallocNanoZone";             args[n++] = "0";
+    args[n++] = "JSC_useDFGJIT";              args[n++] = "0";
+    args[n++] = "JSC_useFTLJIT";              args[n++] = "0";
+    args[n++] = "ATTRAPP_TURBO_UI";           args[n++] = "1";
+    if (stripFx && strcmp(stripFx, "1") == 0) {
+        args[n++] = "ATTRAPP_STRIP_FX";       args[n++] = "1";
+    }
+    args[n] = NULL;
+    pid_t pid = 0;
+    int rc = spawn(&pid, launchctl.fileSystemRepresentation, NULL, NULL, (char *const *)args, environ);
+    int status = -1;
+    if (rc == 0 && pid > 0) waitpid(pid, &status, 0);
+    Say(@"turbo environment", @{@"spawn": @(rc), @"status": @(status)});
+}
 
 // Methods of FrontBoard, FrontBoardServices and UIKit that the SDK does not declare. Nothing here is
 // implemented; the declarations only tell the compiler the argument types.
@@ -1941,8 +1985,9 @@ static void EndIdleDaemons(void) {
     NSMutableDictionary<NSNumber *, NSDate *> *cleanSince = [NSMutableDictionary dictionary];
     pid_t launchd = getppid(), me = getpid();
     static dispatch_source_t timer;
+    int interval = seconds <= 10 ? 3 : 10;
     timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), 10 * NSEC_PER_SEC, NSEC_PER_SEC);
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)interval * NSEC_PER_SEC), (int64_t)interval * NSEC_PER_SEC, NSEC_PER_SEC);
     dispatch_source_set_event_handler(timer, ^{
         int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_UID, (int)geteuid()};
         size_t size = 0;
@@ -1978,6 +2023,58 @@ static void EndIdleDaemons(void) {
     });
     dispatch_resume(timer);
     Say(@"idle daemons end after", @(seconds));
+}
+
+// Under HOMESCREEN_TURBO, immediately reap heavy transient helpers (SafariViewService, WebKit,
+// Metal compiler, installation/extraction helpers) inside this simulator's process tree once no
+// foreground app remains, preventing orphaned 150-350 MB helpers from lingering across tests.
+static void ReapTurboHelpers(NSString *why) {
+    if (!TurboMode()) return;
+    pid_t launchd = getppid(), me = getpid();
+    int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_UID, (int)geteuid()};
+    size_t size = 0;
+    if (sysctl(query, 4, NULL, &size, NULL, 0) != 0) return;
+    size += size / 4;
+    struct kinfo_proc *all = malloc(size);
+    if (!all || sysctl(query, 4, all, &size, NULL, 0) != 0) {
+        free(all);
+        return;
+    }
+    size_t count = size / sizeof(struct kinfo_proc);
+    NSMutableDictionary<NSNumber *, NSNumber *> *parents = [NSMutableDictionary dictionaryWithCapacity:count];
+    for (size_t i = 0; i < count; i++)
+        parents[@(all[i].kp_proc.p_pid)] = @(all[i].kp_eproc.e_ppid);
+    NSSet<NSString *> *targets = [NSSet setWithArray:@[
+        @"SafariViewService",
+        @"com.apple.WebKit.WebContent",
+        @"com.apple.WebKit.Networking",
+        @"com.apple.WebKit.GPU",
+        @"MTLCompilerService",
+        @"com.apple.MobileInstallationHelperService",
+        @"STExtractionService",
+        @"StreamingUnzipService",
+        @"com.apple.migrationpluginwrapper"
+    ]];
+    NSMutableArray<NSString *> *reaped = [NSMutableArray array];
+    for (size_t i = 0; i < count; i++) {
+        pid_t pid = all[i].kp_proc.p_pid;
+        if (pid <= 0 || pid == me || pid == launchd) continue;
+        // Walk parent links to verify the process belongs to this simulator's launchd_sim tree.
+        pid_t cur = all[i].kp_eproc.e_ppid;
+        BOOL ours = NO;
+        for (int depth = 0; depth < 16 && cur > 1; depth++) {
+            if (cur == launchd) { ours = YES; break; }
+            NSNumber *next = parents[@(cur)];
+            if (!next) break;
+            cur = next.intValue;
+        }
+        if (!ours) continue;
+        NSString *name = ProgramOf(pid).lastPathComponent;
+        if (!name || ![targets containsObject:name]) continue;
+        if (kill(pid, SIGKILL) == 0) [reaped addObject:name];
+    }
+    free(all);
+    if (reaped.count) Say(@"turbo helpers reaped", @{@"why": why ?: @"", @"reaped": reaped});
 }
 
 // The physical buttons: home, and the side and volume buttons, which a whole device hands SpringBoard. backboardd
@@ -2617,14 +2714,14 @@ static void ServeAlerts(void) {
     StartKeyboardArbiter();
     StartNotificationServer();
     EndIdleDaemons();
-    WatchInstalls();
+    if (!TurboMode()) WatchInstalls();
     ServeAlerts();
     if (getenv("HOMESCREEN_ALERTS")) {
         remoteAlerts = [RemoteAlerts new];
         [remoteAlerts serve];
     }
     TakePhysicalButtons();
-    SeedVolume();
+    if (!TurboMode()) SeedVolume();
     _scenes = [NSMutableDictionary dictionary];
     _presenters = [NSMutableDictionary dictionary];
     _holders = [NSMutableDictionary dictionary];
@@ -2645,24 +2742,26 @@ static void ServeAlerts(void) {
     _window.rootViewController = [Home new];
     _window.hidden = NO;
     ShowWindowOnDisplay(_window, _display);
-    WatchIslandSuppression(_display);
+    if (!TurboMode()) WatchIslandSuppression(_display);
     [self followDeviceStyle];
     NSUInteger (*currentType)(void) = dlsym(RTLD_DEFAULT, "SBHScreenTypeForCurrentDevice");
     Say(@"root window", @{@"class": NSStringFromClass(_display.class), @"homeWindow": NSStringFromClass(_window.class), @"megabytes": @(Megabytes()),
                           @"screenTypeNow": currentType ? @(currentType()) : @-1});
-    statusBar = MakeStatusBar(_window.rootViewController.view.bounds);
-    // A second bar at the back of the page, under every app, so that the home screen can be pictured while an app is
-    // in front and the bar above is hidden (homePictureAt:); it keeps the time with the others.
-    homeBar = MakeStatusBar(_window.rootViewController.view.bounds);
-    if (homeBar) {
-        homeBar.hidden = YES;                        // until an app is in front (HomeScreenInFront)
-        [_window.rootViewController.view insertSubview:homeBar atIndex:0];
-        GiveStatusBarData(homeBar, NO);
-    }
-    if (statusBar) {
-        [_window.rootViewController.view addSubview:statusBar];
-        KeepTime();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self say:@"status bar later" ofStatusBar:statusBar]; });
+    if (!TurboMode()) {
+        statusBar = MakeStatusBar(_window.rootViewController.view.bounds);
+        // A second bar at the back of the page, under every app, so that the home screen can be pictured while an app is
+        // in front and the bar above is hidden (homePictureAt:); it keeps the time with the others.
+        homeBar = MakeStatusBar(_window.rootViewController.view.bounds);
+        if (homeBar) {
+            homeBar.hidden = YES;                        // until an app is in front (HomeScreenInFront)
+            [_window.rootViewController.view insertSubview:homeBar atIndex:0];
+            GiveStatusBarData(homeBar, NO);
+        }
+        if (statusBar) {
+            [_window.rootViewController.view addSubview:statusBar];
+            KeepTime();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self say:@"status bar later" ofStatusBar:statusBar]; });
+        }
     }
     NSObject *processes = [NSClassFromString(@"FBProcessManager") sharedInstance];
     [processes addObserver:self];
@@ -2823,6 +2922,25 @@ static NSDictionary *WithStandIns(NSDictionary *environment) {
     NSString *inserted = with[@"DYLD_INSERT_LIBRARIES"];
     if (inserted.length) [libraries addObject:inserted];
     if (libraries.count) with[@"DYLD_INSERT_LIBRARIES"] = [libraries componentsJoinedByString:@":"];
+    if (TurboMode()) {
+        NSDictionary<NSString *, NSString *> *turboDefaults = @{
+            @"CA_DISABLE_RENDER": @"1",
+            @"MTL_MAX_COMPILER_PROCESSES": @"1",
+            @"MallocSpaceEfficient": @"1",
+            @"MallocAggressiveMadvise": @"1",
+            @"MallocMaxMagazines": @"1",
+            @"MallocLargeCache": @"0",
+            @"MallocNanoZone": @"0",
+            @"JSC_useDFGJIT": @"0",
+            @"JSC_useFTLJIT": @"0",
+            @"ATTRAPP_TURBO_UI": @"1",
+        };
+        for (NSString *k in turboDefaults)
+            if (!with[k]) with[k] = turboDefaults[k];
+        const char *stripFx = getenv("ATTRAPP_STRIP_FX");
+        if (stripFx && strcmp(stripFx, "1") == 0 && !with[@"ATTRAPP_STRIP_FX"])
+            with[@"ATTRAPP_STRIP_FX"] = @"1";
+    }
     return with.count || [environment isKindOfClass:NSDictionary.class] ? with : environment;
 }
 
@@ -3101,7 +3219,15 @@ static void SayProcessRuns(int pid, BOOL runs) {
         [self->_scenes removeObjectForKey:key];
         [self->_order removeObject:key];
         [self focusKeyboardOnFront];
-        if (!self->_order.count) HomeScreenInFront(YES); // the home screen again
+        if (!self->_order.count) {
+            HomeScreenInFront(YES); // the home screen again
+            if (TurboMode()) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    if (!self->_order.count)
+                        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ ReapTurboHelpers(@"app exited"); });
+                });
+            }
+        }
     });
 }
 
@@ -3543,9 +3669,17 @@ static const double MostPicturesASecond = 120, FewestPicturesASecond = 0.1;
         [settings setCornerRadiusConfiguration:[[corners alloc] initWithCornerRadius:cornerRadius]];
     // How tall the bar is in each orientation. Without it an app takes the bar for absent and says it wants
     // none. SpringBoard asks its bar the same (-[SBDeviceApplicationSceneHandle _defaultStatusBarHeights]).
-    if ([statusBar respondsToSelector:@selector(heightForOrientation:isAzulBLinked:)])
+    if ([statusBar respondsToSelector:@selector(heightForOrientation:isAzulBLinked:)]) {
         for (NSInteger orientation = UIInterfaceOrientationPortrait; orientation <= UIInterfaceOrientationLandscapeRight; orientation++)
             [settings setDefaultStatusBarHeight:[statusBar heightForOrientation:orientation isAzulBLinked:YES] forOrientation:orientation];
+    } else if (TurboMode()) {
+        double portraitHeight = edgeInfo ? Insets([edgeInfo safeAreaInsetsPortrait]).top : 54.0;
+        if (portraitHeight <= 0) portraitHeight = 54.0;
+        [settings setDefaultStatusBarHeight:portraitHeight forOrientation:UIInterfaceOrientationPortrait];
+        [settings setDefaultStatusBarHeight:portraitHeight forOrientation:UIInterfaceOrientationPortraitUpsideDown];
+        [settings setDefaultStatusBarHeight:0.0 forOrientation:UIInterfaceOrientationLandscapeLeft];
+        [settings setDefaultStatusBarHeight:0.0 forOrientation:UIInterfaceOrientationLandscapeRight];
+    }
 }
 
 // A scene for the process, as large as the screen, and UIKit's view for it in the home screen's window, under a status
@@ -3607,7 +3741,7 @@ static const double MostPicturesASecond = 120, FewestPicturesASecond = 0.1;
         hosted.frame = holder.bounds;
         hosted.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [holder addSubview:hosted];
-        UIView *bar = MakeStatusBar(holder.bounds);
+        UIView *bar = TurboMode() ? nil : MakeStatusBar(holder.bounds);
         if (bar) [holder addSubview:bar];
         [root addSubview:holder];
         if (bar) GiveStatusBarData(bar, NO);         // the bar changes when the app first says what it wants
@@ -3882,6 +4016,7 @@ int main(int argc, char **argv) {
         NSBundle *uikit = [NSBundle bundleForClass:UIView.class];
         Say(@"start", @{@"pid": @(getpid()), @"identifier": NSBundle.mainBundle.bundleIdentifier ?: @"none", @"uikit": uikit.infoDictionary[@"CFBundleVersion"] ?: @"?",
                         @"serviceDomains": [NSBundle.mainBundle.infoDictionary[@"BSServiceDomains"] allKeys] ?: @[]});
+        ApplyTurboEnvironment();
         if (seconds > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ Say(@"leaving", @(seconds)); exit(0); });
         // SpringBoard's main function does these two things in this order.
         id (*initialize)(void (^)(NSObject *)) = dlsym(RTLD_DEFAULT, "FBSystemShellInitialize");
