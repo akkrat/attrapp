@@ -60,6 +60,11 @@ static BOOL TurboMode(void) {
     return flag && strcmp(flag, "1") == 0;
 }
 
+static BOOL TurboStatusBar(void) {
+    const char *flag = getenv("HOMESCREEN_STATUS_BAR");
+    return !TurboMode() || (flag && strcmp(flag, "1") == 0);
+}
+
 static void ApplyTurboEnvironment(void) {
     if (!TurboMode()) return;
     const char *root = getenv("SIMULATOR_ROOT");
@@ -2747,7 +2752,7 @@ static void ServeAlerts(void) {
     NSUInteger (*currentType)(void) = dlsym(RTLD_DEFAULT, "SBHScreenTypeForCurrentDevice");
     Say(@"root window", @{@"class": NSStringFromClass(_display.class), @"homeWindow": NSStringFromClass(_window.class), @"megabytes": @(Megabytes()),
                           @"screenTypeNow": currentType ? @(currentType()) : @-1});
-    if (!TurboMode()) {
+    if (TurboStatusBar()) {
         statusBar = MakeStatusBar(_window.rootViewController.view.bounds);
         // A second bar at the back of the page, under every app, so that the home screen can be pictured while an app is
         // in front and the bar above is hidden (homePictureAt:); it keeps the time with the others.
@@ -3741,7 +3746,7 @@ static const double MostPicturesASecond = 120, FewestPicturesASecond = 0.1;
         hosted.frame = holder.bounds;
         hosted.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [holder addSubview:hosted];
-        UIView *bar = TurboMode() ? nil : MakeStatusBar(holder.bounds);
+        UIView *bar = TurboStatusBar() ? MakeStatusBar(holder.bounds) : nil;
         if (bar) [holder addSubview:bar];
         [root addSubview:holder];
         if (bar) GiveStatusBarData(bar, NO);         // the bar changes when the app first says what it wants

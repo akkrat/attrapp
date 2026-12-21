@@ -337,7 +337,7 @@ NEVER_COPIED = (*NOT_ON_DEMAND, "com.apple.SpringBoard")
 # the app that asks, with an AppIntents service of its own, 87 MB together (mediakeys-7; TODO T74).
 FRAMEWORK_DAEMONS = ("com.apple.assetsd", "com.apple.geod", "com.apple.storekitd", "com.apple.healthd", "com.apple.remindd", "com.apple.calaccessd",
                      "com.apple.contactsd", "com.apple.medialibraryd", "com.apple.devicecheckd", "com.apple.CoreAuthentication.daemon",
-                     "com.apple.sharingd", "com.apple.FileProvider", "com.apple.mediaremoted")
+                     "com.apple.sharingd", "com.apple.FileProvider", "com.apple.mediaremoted", "com.apple.nsurlsessiond")
 
 
 def lazy_copies(besides=(), only=FRAMEWORK_DAEMONS, *, runtime_root=None):
@@ -365,10 +365,13 @@ def lazy_copies(besides=(), only=FRAMEWORK_DAEMONS, *, runtime_root=None):
     return found
 
 
-def override_jobs(labels, extra_env, *, runtime_root=None):
-    """{new_label: (original_label, job)} for each kept runtime launch job, adding `extra_env`."""
+def override_jobs(labels, extra_env, *, lazy_labels=(), runtime_root=None):
+    """{new_label: (original_label, job)} for each kept runtime launch job, adding `extra_env`.
+    Labels also in `lazy_labels` have SELF_STARTING and LaunchEvents stripped so launchd starts
+    them strictly on demand when a Mach service or socket is contacted."""
     root = pathlib.Path(runtime_root or runtimes.newest()[0])
     wanted = set(labels)
+    lazy = set(lazy_labels)
     found = {}
     for folder in (root / "System/Library/LaunchDaemons", root / "System/Library/LaunchAgents", root / "System/Library/LaunchAngels"):
         for path in sorted(folder.glob("*.plist")) if folder.exists() else []:
@@ -379,7 +382,13 @@ def override_jobs(labels, extra_env, *, runtime_root=None):
             label = job.get("Label")
             if not label or label not in wanted or label in NEVER_COPIED:
                 continue
-            copy = dict(job)
+            if label in lazy:
+                if not (job.get("MachServices") or job.get("Sockets")):
+                    wanted.discard(label)
+                    continue
+                copy = {key: value for key, value in job.items() if key not in (*SELF_STARTING, "LaunchEvents")}
+            else:
+                copy = dict(job)
             new_label = OPT_LABEL + label
             copy["Label"] = new_label
             env = dict(copy.get("EnvironmentVariables") or {})

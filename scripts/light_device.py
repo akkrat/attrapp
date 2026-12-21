@@ -130,6 +130,18 @@ TURBO_JOBS = ("com.apple.backboardd", "com.apple.runningboardd",
               "com.apple.fontservicesd", "com.apple.TextInput.kbd", "com.apple.configd_sim",
               "com.apple.CoreSimulator.bridge", "com.apple.nanoregistryd", "com.apple.datamigrator",
               "com.apple.gamed", "com.apple.pasteboard.pasted", "com.apple.FileCoordination")
+# Always kept strictly on demand in turbo mode (SELF_STARTING/LaunchEvents stripped -> 0 MB when unused,
+# wakes only when an app initiates a background URLSession and is reaped after idle_exit).
+TURBO_LAZY_JOBS = ("com.apple.nsurlsessiond",)
+# Additional framework daemons made lazily on demand when ATTRAPP_TURBO_LAZY=1 (for full suites that
+# exercise Photos, Contacts, StoreKit, FileProvider, Push, Spotlight, Location, or share sheets).
+TURBO_COMPAT_LAZY_EXTRA = ("com.apple.locationd", "com.apple.apsd", "com.apple.searchd")
+# Heavy or noisy pure on-demand daemons kept off even when ATTRAPP_TURBO_LAZY=1 enables on_demand().
+TURBO_ON_DEMAND_SKIP = (
+    "com.apple.mobileassetd", "com.apple.diagnosticd", "com.apple.logd", "com.apple.logd_helper",
+    "com.apple.cloudphotod", "com.apple.cloudphotod.sync", "com.apple.mediaanalysisd.service",
+    "com.apple.spotlightknowledged.updater", "com.apple.assistivetouchd", "com.apple.AssetCacheLocatorService",
+)
 
 
 def framebuffer_config(udid):
@@ -235,9 +247,12 @@ def _apply_held(udid, level):
     if level == "empty" and not empty_model(device.get("deviceType")):
         level = "slim"
     turbo = level == "empty" and _turbo_enabled()
+    turbo_lazy = turbo and os.environ.get("ATTRAPP_TURBO_LAZY") == "1"
+    turbo_status_bar = turbo and (turbo_lazy or os.environ.get("ATTRAPP_TURBO_STATUS_BAR") == "1")
     keyboard = level == "empty" and bool(settings.value("simctl.lightKeyboard"))
-    notifications = level == "empty" and (False if turbo else bool(settings.value("simctl.lightNotifications")))
-    lazy = level == "empty" and (False if turbo else bool(settings.value("simctl.lightLazy")))
+    notifications = level == "empty" and ((bool(settings.value("simctl.lightNotifications")) if turbo_lazy else False) if turbo
+                                          else bool(settings.value("simctl.lightNotifications")))
+    lazy = level == "empty" and (turbo_lazy if turbo else bool(settings.value("simctl.lightLazy")))
     # An Apple Watch's companions only with simctl.lightWatch: none is paired, and they were some 0.4 GB (TODO T45).
     watch = False if turbo else bool(settings.value("simctl.lightWatch"))
     idle_exit = int(settings.value("simctl.lightIdleExit")) if level == "empty" else 0
@@ -268,7 +283,7 @@ def _apply_held(udid, level):
     _write(pending(udid), (json.dumps(pending_record) + "\n").encode())
     try:
         made = _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer, written, watch, before,
-                      runtime_root=root, turbo=turbo, fb_before=fb_before, prefs_before=prefs_before)
+                      runtime_root=root, turbo=turbo, turbo_status_bar=turbo_status_bar, fb_before=fb_before, prefs_before=prefs_before)
     except BaseException:
         for path in reversed(written):
             path.unlink(missing_ok=True)
@@ -283,7 +298,7 @@ def _apply_held(udid, level):
 
 
 def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer, written, watch=True, before=None,
-           *, runtime_root=None, turbo=False, fb_before=None, prefs_before=None):
+           *, runtime_root=None, turbo=False, turbo_status_bar=False, fb_before=None, prefs_before=None):
     """The writing of `apply`; every file it writes goes into `written` before it is written."""
     switches(udid).parent.mkdir(parents=True, exist_ok=True)
     if level == "slim":
@@ -322,7 +337,7 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
                     **({"HOMESCREEN_NOTIFICATIONS": "1", "HOMESCREEN_NOTIFICATION_ANSWER": str(settings.value("simctl.lightNotificationAnswer"))}
                        if notifications else {}),
                     **({"HOMESCREEN_IDLE_EXIT": str(idle_exit)} if idle_exit > 0 else {}), "HOMESCREEN_ALERTS": answer,
-                    **({"HOMESCREEN_TURBO": "1", **turbo_env} if turbo else {})}
+                    **({"HOMESCREEN_TURBO": "1", **({"HOMESCREEN_STATUS_BAR": "1"} if turbo_status_bar else {}), **turbo_env} if turbo else {})}
         _write(job, plistlib.dumps({
             "Label": tool.HOME_IDENTIFIER, "Program": str(shared_device.home_screen(tool, **layout)), "RootedSimulatorPath": True, "ProgramArguments": ["SpringBoard"],
             "MachServices": {name: True for name in (*tool.SHELL_SERVICES, *([tool.KEYBOARD_SERVICE] if keyboard else []),
@@ -333,9 +348,21 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
             "StandardOutPath": str(folder / "home.ndjson"), "StandardErrorPath": str(folder / "home-stderr.txt")}, fmt=plistlib.FMT_XML))
         if turbo:
             extra_jobs = tuple(s.strip() for s in os.environ.get("ATTRAPP_TURBO_EXTRA_JOBS", "").split(",") if s.strip())
-            keep = {*TURBO_JOBS, tool.HOME_IDENTIFIER, *(["com.apple.InputUI"] if keyboard else ()), *extra_jobs}
+            extra_lazy = tuple(s.strip() for s in os.environ.get("ATTRAPP_TURBO_EXTRA_LAZY_JOBS", "").split(",") if s.strip())
+            lazy_set = {*TURBO_LAZY_JOBS, *extra_lazy}
+            if lazy:
+                lazy_set |= {*tool.FRAMEWORK_DAEMONS, *TURBO_COMPAT_LAZY_EXTRA}
+            override_targets = {*TURBO_JOBS, *(["com.apple.InputUI"] if keyboard else ()),
+                                *(tool.STATUS_JOBS if turbo_status_bar else ()),
+                                *(tool.NOTIFICATION_JOBS if notifications else ()),
+                                *extra_jobs, *lazy_set}
+            keep = {tool.HOME_IDENTIFIER, *override_targets}
+            if lazy:
+                keep |= (set(tool.on_demand(udid, events=False, asked=False, **runtime))
+                         - set(TURBO_ON_DEMAND_SKIP) - set(tool.WATCH_LAUNCHER))
             overridden_originals = set()
-            for new_label, (orig_label, copy) in tool.override_jobs(keep - {tool.HOME_IDENTIFIER}, turbo_env, **runtime).items():
+            for new_label, (orig_label, copy) in tool.override_jobs(override_targets, turbo_env,
+                                                                    lazy_labels=lazy_set, **runtime).items():
                 written.append(job.parent / f"{new_label}.plist")
                 _write(job.parent / f"{new_label}.plist", plistlib.dumps(copy, fmt=plistlib.FMT_XML))
                 overridden_originals.add(orig_label)
