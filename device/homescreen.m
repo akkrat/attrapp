@@ -74,6 +74,7 @@ static void ApplyTurboEnvironment(void) {
     typedef int (*spawn_fn)(pid_t *, const char *, const void *, const void *, char *const[], char *const[]);
     spawn_fn spawn = (spawn_fn)dlsym(RTLD_DEFAULT, "posix_spawn");
     if (!spawn) return;
+    const char *turboUi = getenv("ATTRAPP_TURBO_UI");
     const char *stripFx = getenv("ATTRAPP_STRIP_FX");
     const char *args[32];
     int n = 0;
@@ -88,7 +89,9 @@ static void ApplyTurboEnvironment(void) {
     args[n++] = "MallocNanoZone";             args[n++] = "0";
     args[n++] = "JSC_useDFGJIT";              args[n++] = "0";
     args[n++] = "JSC_useFTLJIT";              args[n++] = "0";
-    args[n++] = "ATTRAPP_TURBO_UI";           args[n++] = "1";
+    if (turboUi && strcmp(turboUi, "1") == 0) {
+        args[n++] = "ATTRAPP_TURBO_UI";       args[n++] = "1";
+    }
     if (stripFx && strcmp(stripFx, "1") == 0) {
         args[n++] = "ATTRAPP_STRIP_FX";       args[n++] = "1";
     }
@@ -2020,6 +2023,10 @@ static void EndIdleDaemons(void) {
             "cfprefsd",
             "pasted",
             "nsurlsessiond",
+            "systemstatusd",
+            "usernotification",
+            "nanoregistryd",
+            "CoreSimulatorBri",
             NULL
         };
         for (size_t index = 0; index < size / sizeof(struct kinfo_proc); index++) {
@@ -2742,7 +2749,7 @@ static void ServeAlerts(void) {
     StartKeyboardArbiter();
     StartNotificationServer();
     EndIdleDaemons();
-    if (!TurboMode()) WatchInstalls();
+    if (!TurboMode() || TurboStatusBar()) WatchInstalls();
     ServeAlerts();
     if (getenv("HOMESCREEN_ALERTS")) {
         remoteAlerts = [RemoteAlerts new];
@@ -2961,10 +2968,12 @@ static NSDictionary *WithStandIns(NSDictionary *environment) {
             @"MallocNanoZone": @"0",
             @"JSC_useDFGJIT": @"0",
             @"JSC_useFTLJIT": @"0",
-            @"ATTRAPP_TURBO_UI": @"1",
         };
         for (NSString *k in turboDefaults)
             if (!with[k]) with[k] = turboDefaults[k];
+        const char *turboUi = getenv("ATTRAPP_TURBO_UI");
+        if (turboUi && strcmp(turboUi, "1") == 0 && !with[@"ATTRAPP_TURBO_UI"])
+            with[@"ATTRAPP_TURBO_UI"] = @"1";
         const char *stripFx = getenv("ATTRAPP_STRIP_FX");
         if (stripFx && strcmp(stripFx, "1") == 0 && !with[@"ATTRAPP_STRIP_FX"])
             with[@"ATTRAPP_STRIP_FX"] = @"1";

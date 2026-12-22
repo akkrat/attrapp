@@ -307,7 +307,6 @@ TURBO_ENV = {
     "MallocNanoZone": "0",
     "JSC_useDFGJIT": "0",
     "JSC_useFTLJIT": "0",
-    "ATTRAPP_TURBO_UI": "1",
 }
 TURBO_FRAMEBUFFER_CONFIG = {"renderer": "none", "gpuType": "lowPower"}
 TURBO_PREFS = {
@@ -327,7 +326,6 @@ TURBO_PREFS = {
     },
     "com.apple.Accessibility.plist": {
         "ReduceMotionEnabled": True,
-        "EnhancedBackgroundContrastEnabled": True,
     },
 }
 NEVER_COPIED = (*NOT_ON_DEMAND, "com.apple.SpringBoard")

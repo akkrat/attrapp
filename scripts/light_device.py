@@ -133,11 +133,23 @@ TURBO_JOBS = ("com.apple.backboardd", "com.apple.runningboardd",
 # Always kept strictly on demand in turbo mode (SELF_STARTING/LaunchEvents stripped -> 0 MB when unused,
 # wakes only when an app initiates a background URLSession and is reaped after idle_exit).
 TURBO_LAZY_JOBS = ("com.apple.nsurlsessiond",)
+# Early boot daemons that start before homescreen's ApplyTurboEnvironment() runs launchctl setenv and
+# therefore need an explicit OPT_LABEL override plist to carry TURBO_ENV at launch. Other kept daemons
+# keep their original com.apple.* labels so FrontBoard/LaunchServices/CoreSimulator identity checks stay intact.
+TURBO_ENV_OVERRIDE_JOBS = ("com.apple.backboardd",)
 # Additional framework daemons made lazily on demand when ATTRAPP_TURBO_LAZY=1 (for full suites that
-# exercise Photos, Contacts, StoreKit, FileProvider, Push, Spotlight, or share sheets).
+# exercise Photos, Contacts, StoreKit, FileProvider, Push, Spotlight, Universal Links, or share sheets).
 # Note: com.apple.locationd is intentionally excluded here because on iOS 18.6 without logging/routing
 # daemons it spins in a tight launchd lookup loop (~1.4 cores/sim); add via ATTRAPP_TURBO_EXTRA_JOBS if needed.
-TURBO_COMPAT_LAZY_EXTRA = ("com.apple.apsd", "com.apple.searchd")
+TURBO_COMPAT_LAZY_EXTRA = (
+    "com.apple.apsd",
+    "com.apple.searchd",
+    "com.apple.swcd",
+    "com.apple.itunesstored",
+    "com.apple.appstored",
+    "com.apple.amsaccountsd",
+    "com.apple.WebBookmarks.webbookmarksd",
+)
 # Heavy or noisy pure on-demand daemons kept off even when ATTRAPP_TURBO_LAZY=1 enables on_demand().
 TURBO_ON_DEMAND_SKIP = (
     "com.apple.mobileassetd", "com.apple.diagnosticd", "com.apple.logd", "com.apple.logd_helper",
@@ -164,6 +176,13 @@ def _turbo_enabled():
         return bool(settings.value("simctl.lightTurbo"))
     except ValueError:
         return False
+
+
+def _turbo_ui_enabled(turbo_lazy):
+    choice = os.environ.get("ATTRAPP_TURBO_UI")
+    if choice in ("0", "1"):
+        return choice == "1"
+    return not turbo_lazy
 
 
 def simulator(udid):
@@ -316,8 +335,11 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
         job = home_job(udid, tool)
         job.parent.mkdir(parents=True, exist_ok=True)
         turbo_env = {}
+        turbo_ui = turbo and _turbo_ui_enabled(lazy)
         if turbo:
             turbo_env = dict(tool.TURBO_ENV)
+            if turbo_ui:
+                turbo_env["ATTRAPP_TURBO_UI"] = "1"
             if os.environ.get("ATTRAPP_STRIP_FX") == "1":
                 turbo_env["ATTRAPP_STRIP_FX"] = "1"
             fb_path = framebuffer_config(udid)
@@ -327,11 +349,12 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
             prefs_dir.mkdir(parents=True, exist_ok=True)
             for pref_name, pref_values in tool.TURBO_PREFS.items():
                 _write(prefs_dir / pref_name, plistlib.dumps(pref_values, fmt=plistlib.FMT_BINARY))
-            insert_dst = turbo_insert_path(udid)
-            insert_dst.parent.mkdir(parents=True, exist_ok=True)
-            dylib_src = shared_device.turbo_ui(tool)
-            written.append(insert_dst)
-            _write(insert_dst, dylib_src.read_bytes())
+            if turbo_ui:
+                insert_dst = turbo_insert_path(udid)
+                insert_dst.parent.mkdir(parents=True, exist_ok=True)
+                dylib_src = shared_device.turbo_ui(tool)
+                written.append(insert_dst)
+                _write(insert_dst, dylib_src.read_bytes())
         written.append(job)
         home_env = {"HOMESCREEN_CONTROL": str(switches(udid).with_name("attrapp.sock")), "HOMESCREEN_HEAVY": str(settings.value("simctl.sharedHeavy")),
                     "HOMESCREEN_ONE_APP": "1",
@@ -354,14 +377,14 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
             lazy_set = {*TURBO_LAZY_JOBS, *extra_lazy}
             if lazy:
                 lazy_set |= {*tool.FRAMEWORK_DAEMONS, *TURBO_COMPAT_LAZY_EXTRA}
-            override_targets = {*TURBO_JOBS, *(["com.apple.InputUI"] if keyboard else ()),
-                                *(tool.STATUS_JOBS if turbo_status_bar else ()),
-                                *(tool.NOTIFICATION_JOBS if notifications else ()),
-                                *extra_jobs, *lazy_set}
-            keep = {tool.HOME_IDENTIFIER, *override_targets}
+            keep = {tool.HOME_IDENTIFIER, *TURBO_JOBS, *(["com.apple.InputUI"] if keyboard else ()),
+                    *(tool.STATUS_JOBS if turbo_status_bar else ()),
+                    *(tool.NOTIFICATION_JOBS if notifications else ()),
+                    *extra_jobs, *lazy_set}
             if lazy:
                 keep |= (set(tool.on_demand(udid, events=False, asked=False, **runtime))
                          - set(TURBO_ON_DEMAND_SKIP) - set(tool.WATCH_LAUNCHER))
+            override_targets = {*TURBO_ENV_OVERRIDE_JOBS, *lazy_set}
             overridden_originals = set()
             for new_label, (orig_label, copy) in tool.override_jobs(override_targets, turbo_env,
                                                                     lazy_labels=lazy_set, **runtime).items():

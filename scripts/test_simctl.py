@@ -1725,18 +1725,25 @@ class LightTests(Folders):
             off = plistlib.loads(light_device.switches(PRO).read_bytes())
             self.assertTrue(off["com.apple.SpringBoard"])
             self.assertTrue(off["com.apple.mobileassetd"])
-            for kept in ("com.apple.configd_sim", "com.apple.backboardd", "com.apple.InputUI", "com.apple.gamed", "com.apple.locationd", "com.apple.nsurlsessiond"):
-                self.assertTrue(off[kept])
-                self.assertFalse(off[lab.OPT_LABEL + kept])
-                ov = plistlib.loads((light_device.home_job(PRO, lab).parent / f"{lab.OPT_LABEL}{kept}.plist").read_bytes())
+            # Core daemons keep their original Apple labels so LaunchServices/FrontBoard/CoreSimulator identity checks stay intact.
+            for original_kept in ("com.apple.configd_sim", "com.apple.InputUI", "com.apple.gamed", "com.apple.locationd"):
+                self.assertFalse(off[original_kept])
+                self.assertNotIn(lab.OPT_LABEL + original_kept, off)
+            # Early-boot backboardd and lazy daemons get OPT_LABEL overrides carrying TURBO_ENV.
+            for overridden in ("com.apple.backboardd", "com.apple.nsurlsessiond"):
+                self.assertTrue(off[overridden])
+                self.assertFalse(off[lab.OPT_LABEL + overridden])
+                ov = plistlib.loads((light_device.home_job(PRO, lab).parent / f"{lab.OPT_LABEL}{overridden}.plist").read_bytes())
                 self.assertEqual(ov["EnvironmentVariables"]["CA_DISABLE_RENDER"], "1")
                 self.assertEqual(ov["EnvironmentVariables"]["MallocSpaceEfficient"], "1")
             nsurl = plistlib.loads((light_device.home_job(PRO, lab).parent / f"{lab.OPT_LABEL}com.apple.nsurlsessiond.plist").read_bytes())
             self.assertNotIn("QueueDirectories", nsurl)
             self.assertEqual(nsurl["MachServices"], {"com.apple.nsurlsessiond": True})
+            acc_pref = plistlib.loads((light_device.SIMULATORS / PRO / "data/Library/Preferences/com.apple.Accessibility.plist").read_bytes())
+            self.assertNotIn("EnhancedBackgroundContrastEnabled", acc_pref)
             home_env = plistlib.loads(light_device.home_job(PRO, lab).read_bytes())["EnvironmentVariables"]
-            self.assertEqual((home_env["HOMESCREEN_TURBO"], home_env["HOMESCREEN_IDLE_EXIT"], home_env["CA_DISABLE_RENDER"]),
-                             ("1", "20", "1"))
+            self.assertEqual((home_env["HOMESCREEN_TURBO"], home_env["HOMESCREEN_IDLE_EXIT"], home_env["CA_DISABLE_RENDER"], home_env["ATTRAPP_TURBO_UI"]),
+                             ("1", "20", "1", "1"))
             self.assertTrue(light_device.remove(PRO))
         self.assertEqual(fb.read_bytes(), fb_orig)
         self.assertEqual(pref.read_bytes(), pref_orig)
@@ -1775,9 +1782,9 @@ class LightTests(Folders):
         root = self.root / "18.6"
         daemons = root / "System/Library/LaunchDaemons"
         daemons.mkdir(parents=True)
-        for name in ("com.apple.SpringBoard", "com.apple.configd_sim", "com.apple.backboardd", "com.apple.SystemStatusServer"):
+        for name in ("com.apple.SpringBoard", "com.apple.configd_sim", "com.apple.backboardd", "com.apple.lsd", "com.apple.systemstatusd", "com.apple.usernotificationsd"):
             (daemons / (name + ".plist")).write_bytes(plistlib.dumps({"Label": name, "Program": f"/usr/libexec/{name}"}))
-        for name in ("com.apple.assetsd", "com.apple.nsurlsessiond", "com.apple.apsd"):
+        for name in ("com.apple.assetsd", "com.apple.nsurlsessiond", "com.apple.apsd", "com.apple.swcd", "com.apple.itunesstored"):
             (daemons / (name + ".plist")).write_bytes(plistlib.dumps({
                 "Label": name, "Program": f"/usr/libexec/{name}",
                 "MachServices": {name: True}, "KeepAlive": True, "QueueDirectories": ["/tmp/q"],
@@ -1798,7 +1805,10 @@ class LightTests(Folders):
             rec = light_device.apply(PRO, "empty")
             self.assertEqual((rec["turbo"], rec["lazy"], rec["notifications"]), (True, True, True))
             off = plistlib.loads(light_device.switches(PRO).read_bytes())
-            for lazy_name in ("com.apple.assetsd", "com.apple.nsurlsessiond", "com.apple.apsd"):
+            for original_kept in ("com.apple.lsd", "com.apple.systemstatusd", "com.apple.usernotificationsd"):
+                self.assertFalse(off[original_kept])
+                self.assertNotIn(lab.OPT_LABEL + original_kept, off)
+            for lazy_name in ("com.apple.assetsd", "com.apple.nsurlsessiond", "com.apple.apsd", "com.apple.swcd", "com.apple.itunesstored"):
                 self.assertTrue(off[lazy_name])
                 self.assertFalse(off[lab.OPT_LABEL + lazy_name])
                 ov = plistlib.loads((light_device.home_job(PRO, lab).parent / f"{lab.OPT_LABEL}{lazy_name}.plist").read_bytes())
@@ -1806,8 +1816,11 @@ class LightTests(Folders):
                 self.assertNotIn("QueueDirectories", ov)
             self.assertFalse(off["com.apple.photos.ImageConversionService"])
             self.assertTrue(off["com.apple.mobileassetd"])
+            # Full-suite compat mode disables turbo_ui.dylib by default so explicit animation tests behave identically to stock.
+            self.assertFalse(light_device.turbo_insert_path(PRO).exists())
             home_env = plistlib.loads(light_device.home_job(PRO, lab).read_bytes())["EnvironmentVariables"]
             self.assertEqual((home_env["HOMESCREEN_STATUS_BAR"], home_env["HOMESCREEN_NOTIFICATIONS"]), ("1", "1"))
+            self.assertNotIn("ATTRAPP_TURBO_UI", home_env)
             self.assertTrue(light_device.remove(PRO))
 
     def create(self, made=None, **environment):
