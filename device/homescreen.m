@@ -2005,12 +2005,38 @@ static void EndIdleDaemons(void) {
         }
         NSMutableSet *clean = [NSMutableSet set];
         NSDate *now = [NSDate date];
+        // Never idle-kill stateful installation or core XPC daemons: installcoordinationd keeps
+        // in-memory IXPlaceholder promises between client calls (killing it mid-install causes
+        // IXErrorDomain Code 2/3 "Placeholder did not exist for UUID").
+        static const char *const kKeepAliveCore[] = {
+            "installcoordinat", // kp_proc.p_comm is truncated to MAXCOMLEN (16) bytes
+            "installd",
+            "containermanager",
+            "pkd",
+            "lsd",
+            "tccd",
+            "securityd",
+            "trustd",
+            "cfprefsd",
+            "pasted",
+            "nsurlsessiond",
+            NULL
+        };
         for (size_t index = 0; index < size / sizeof(struct kinfo_proc); index++) {
             pid_t pid = all[index].kp_proc.p_pid;
             uint32_t flags = 0;
             // The device's daemons are launchd's children; tracked (1), allowing idle exit (2) and not dirty (4).
             if (all[index].kp_eproc.e_ppid != launchd || pid == me || dirtiness(pid, &flags) != 0 || (flags & 0x7) != 0x3) continue;
-            if (atomic_load(&sharingWanted) && strcmp(all[index].kp_proc.p_comm, "sharingd") == 0) continue;     // WakeSharingFor
+            const char *comm = all[index].kp_proc.p_comm;
+            if (atomic_load(&sharingWanted) && strcmp(comm, "sharingd") == 0) continue;     // WakeSharingFor
+            BOOL protectedDaemon = NO;
+            for (int k = 0; kKeepAliveCore[k]; k++) {
+                if (strncmp(comm, kKeepAliveCore[k], strlen(kKeepAliveCore[k])) == 0) {
+                    protectedDaemon = YES;
+                    break;
+                }
+            }
+            if (protectedDaemon) continue;
             NSNumber *key = @(pid);
             [clean addObject:key];
             NSDate *since = cleanSince[key];
@@ -2055,9 +2081,6 @@ static void ReapTurboHelpers(NSString *why) {
         @"com.apple.WebKit.Networking",
         @"com.apple.WebKit.GPU",
         @"MTLCompilerService",
-        @"com.apple.MobileInstallationHelperService",
-        @"STExtractionService",
-        @"StreamingUnzipService",
         @"com.apple.migrationpluginwrapper"
     ]];
     NSMutableArray<NSString *> *reaped = [NSMutableArray array];

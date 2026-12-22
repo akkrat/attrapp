@@ -1718,7 +1718,7 @@ class LightTests(Folders):
               patch.object(shared_device, "turbo_ui", return_value=fake_dylib)):
             rec = light_device.apply(PRO, "empty")
             self.assertEqual((rec["level"], rec["turbo"], rec["lazy"], rec["notifications"], rec["idleExit"]),
-                             ("empty", True, False, False, 5))
+                             ("empty", True, False, False, 20))
             self.assertEqual(json.loads(fb.read_text()), lab.TURBO_FRAMEBUFFER_CONFIG)
             self.assertEqual(light_device.turbo_insert_path(PRO).read_bytes(), b"fake-dylib")
             self.assertFalse(plistlib.loads(pref.read_bytes())["KeyboardDictationEnabled"])
@@ -1736,7 +1736,7 @@ class LightTests(Folders):
             self.assertEqual(nsurl["MachServices"], {"com.apple.nsurlsessiond": True})
             home_env = plistlib.loads(light_device.home_job(PRO, lab).read_bytes())["EnvironmentVariables"]
             self.assertEqual((home_env["HOMESCREEN_TURBO"], home_env["HOMESCREEN_IDLE_EXIT"], home_env["CA_DISABLE_RENDER"]),
-                             ("1", "5", "1"))
+                             ("1", "20", "1"))
             self.assertTrue(light_device.remove(PRO))
         self.assertEqual(fb.read_bytes(), fb_orig)
         self.assertEqual(pref.read_bytes(), pref_orig)

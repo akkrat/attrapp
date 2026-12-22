@@ -259,7 +259,7 @@ def _apply_held(udid, level):
     watch = False if turbo else bool(settings.value("simctl.lightWatch"))
     idle_exit = int(settings.value("simctl.lightIdleExit")) if level == "empty" else 0
     if turbo:
-        idle_exit = min(idle_exit, 5) if idle_exit > 0 else 5
+        idle_exit = min(idle_exit, 20) if idle_exit > 0 else 20
     answer = str(settings.value("simctl.lightPermissionAnswer") or "none") if level == "empty" else None
     _remove(udid)
     # What this call writes, and the list somebody else had made: a write that fails half way takes the rest away again
