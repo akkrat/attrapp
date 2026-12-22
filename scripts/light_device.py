@@ -134,8 +134,10 @@ TURBO_JOBS = ("com.apple.backboardd", "com.apple.runningboardd",
 # wakes only when an app initiates a background URLSession and is reaped after idle_exit).
 TURBO_LAZY_JOBS = ("com.apple.nsurlsessiond",)
 # Additional framework daemons made lazily on demand when ATTRAPP_TURBO_LAZY=1 (for full suites that
-# exercise Photos, Contacts, StoreKit, FileProvider, Push, Spotlight, Location, or share sheets).
-TURBO_COMPAT_LAZY_EXTRA = ("com.apple.locationd", "com.apple.apsd", "com.apple.searchd")
+# exercise Photos, Contacts, StoreKit, FileProvider, Push, Spotlight, or share sheets).
+# Note: com.apple.locationd is intentionally excluded here because on iOS 18.6 without logging/routing
+# daemons it spins in a tight launchd lookup loop (~1.4 cores/sim); add via ATTRAPP_TURBO_EXTRA_JOBS if needed.
+TURBO_COMPAT_LAZY_EXTRA = ("com.apple.apsd", "com.apple.searchd")
 # Heavy or noisy pure on-demand daemons kept off even when ATTRAPP_TURBO_LAZY=1 enables on_demand().
 TURBO_ON_DEMAND_SKIP = (
     "com.apple.mobileassetd", "com.apple.diagnosticd", "com.apple.logd", "com.apple.logd_helper",
