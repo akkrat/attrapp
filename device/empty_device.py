@@ -296,6 +296,38 @@ def on_demand(udid, events=True, asked=True, *, runtime_root=None):
 # processes, widgets and Live Activities among them (asks-empty-14). So FRAMEWORK_DAEMONS are copied, the ones an
 # app's own frameworks ask for, and a daemon they ask for in turn finds nothing there unless it is one of them.
 LAZY_LABEL = "dev.scratch.simulacrum.lazy."
+OPT_LABEL = "dev.scratch.simulacrum.opt."
+TURBO_ENV = {
+    "CA_DISABLE_RENDER": "1",
+    "MTL_MAX_COMPILER_PROCESSES": "1",
+    "MallocSpaceEfficient": "1",
+    "MallocAggressiveMadvise": "1",
+    "MallocMaxMagazines": "1",
+    "MallocLargeCache": "0",
+    "MallocNanoZone": "0",
+    "JSC_useDFGJIT": "0",
+    "JSC_useFTLJIT": "0",
+}
+TURBO_FRAMEBUFFER_CONFIG = {"renderer": "none", "gpuType": "lowPower"}
+TURBO_PREFS = {
+    "com.apple.assistant.support.plist": {
+        "Assistant Enabled": False,
+        "Dictation Enabled": False,
+        "Search Queries Data Sharing Status": 2,
+    },
+    "com.apple.Preferences.plist": {
+        "KeyboardDictationEnabled": False,
+        "KeyboardAutocorrection": False,
+        "KeyboardPrediction": False,
+        "KeyboardCheckSpelling": False,
+        "KeyboardAutoDot": False,
+        "KeyboardCapsLock": False,
+        "KeyboardInlinePrediction": False,
+    },
+    "com.apple.Accessibility.plist": {
+        "ReduceMotionEnabled": True,
+    },
+}
 NEVER_COPIED = (*NOT_ON_DEMAND, "com.apple.SpringBoard")
 # sharingd for the share sheet, which an app and the sheet's view service ask for at com.apple.sharing.sharesheet, and
 # the file provider daemon, which the photo and document pickers ask for (views-empty-2). mediaremoted for an app's
@@ -303,7 +335,7 @@ NEVER_COPIED = (*NOT_ON_DEMAND, "com.apple.SpringBoard")
 # the app that asks, with an AppIntents service of its own, 87 MB together (mediakeys-7; TODO T74).
 FRAMEWORK_DAEMONS = ("com.apple.assetsd", "com.apple.geod", "com.apple.storekitd", "com.apple.healthd", "com.apple.remindd", "com.apple.calaccessd",
                      "com.apple.contactsd", "com.apple.medialibraryd", "com.apple.devicecheckd", "com.apple.CoreAuthentication.daemon",
-                     "com.apple.sharingd", "com.apple.FileProvider", "com.apple.mediaremoted")
+                     "com.apple.sharingd", "com.apple.FileProvider", "com.apple.mediaremoted", "com.apple.nsurlsessiond")
 
 
 def lazy_copies(besides=(), only=FRAMEWORK_DAEMONS, *, runtime_root=None):
@@ -328,6 +360,40 @@ def lazy_copies(besides=(), only=FRAMEWORK_DAEMONS, *, runtime_root=None):
             if copy["MachServices"]:
                 copy["Label"] = LAZY_LABEL + label
                 found[copy["Label"]] = copy
+    return found
+
+
+def override_jobs(labels, extra_env, *, lazy_labels=(), runtime_root=None):
+    """{new_label: (original_label, job)} for each kept runtime launch job, adding `extra_env`.
+    Labels also in `lazy_labels` have SELF_STARTING and LaunchEvents stripped so launchd starts
+    them strictly on demand when a Mach service or socket is contacted."""
+    root = pathlib.Path(runtime_root or runtimes.newest()[0])
+    wanted = set(labels)
+    lazy = set(lazy_labels)
+    found = {}
+    for folder in (root / "System/Library/LaunchDaemons", root / "System/Library/LaunchAgents", root / "System/Library/LaunchAngels"):
+        for path in sorted(folder.glob("*.plist")) if folder.exists() else []:
+            try:
+                job = launch_job(path)
+            except Exception:
+                continue
+            label = job.get("Label")
+            if not label or label not in wanted or label in NEVER_COPIED:
+                continue
+            if label in lazy:
+                if not (job.get("MachServices") or job.get("Sockets")):
+                    wanted.discard(label)
+                    continue
+                copy = {key: value for key, value in job.items() if key not in (*SELF_STARTING, "LaunchEvents")}
+            else:
+                copy = dict(job)
+            new_label = OPT_LABEL + label
+            copy["Label"] = new_label
+            env = dict(copy.get("EnvironmentVariables") or {})
+            env.update(extra_env)
+            copy["EnvironmentVariables"] = env
+            found[new_label] = (label, copy)
+            wanted.discard(label)
     return found
 
 
@@ -661,7 +727,7 @@ SHELL_ENTITLEMENT_VALUES = {"com.apple.systemstatus.domains": ["status-bar-overr
                             "com.apple.private.usernotifications.settings": ["read", "write"],
                             # Contacts' second question, answered for an app when nobody has (TODO T41).
                             "com.apple.private.tcc.manager.access.modify": ["kTCCServiceAddressBook"]}
-SHELL_SERVICES = ("com.apple.frontboard.systemappservices", "PurpleSystemAppPort")
+SHELL_SERVICES = ("com.apple.frontboard.systemappservices", "PurpleSystemAppPort", "com.apple.springboard.backgroundappservices")
 # FrontBoard finds the Mach service for its listeners in the main bundle's Info.plist, as it does in SpringBoard's.
 # So does Apple's notification server for the one it opens to system processes, and without it the server stopped
 # the process as it started (signals-empty-4); the job owns that service only with notifications.
@@ -722,6 +788,17 @@ def build_shell(folder, entitlements, *, shapes=None):
                     "-framework", "CoreImage", f"-Wl,-sectcreate,__TEXT,__entitlements,{folder / 'entitlements.plist'}", f"-Wl,-sectcreate,__TEXT,__info_plist,{folder / 'Info.plist'}",
                     str(ROOT / "device/homescreen.m"), "-o", str(folder / "SpringBoard")], check=True)
     return folder / "SpringBoard"
+
+
+def build_turbo_ui(folder):
+    """Compile device/turbo_ui.m into an iOS Simulator dylib injected into apps under turbo mode."""
+    folder.mkdir(parents=True)
+    output = folder / "attrapp-turbo-ui.dylib"
+    subprocess.run(["/usr/bin/xcrun", "--sdk", "iphonesimulator", "clang", "-target", "arm64-apple-ios17.0-simulator",
+                    "-dynamiclib", "-fobjc-arc", "-O2", "-Wall", "-Werror",
+                    "-framework", "UIKit", "-framework", "QuartzCore",
+                    str(ROOT / "device/turbo_ui.m"), "-o", str(output)], check=True)
+    return output
 
 
 class TooHeavy(Exception):

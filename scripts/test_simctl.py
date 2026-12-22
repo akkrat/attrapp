@@ -1678,6 +1678,152 @@ class LightTests(Folders):
             self.assertTrue(light_device.remove(PRO))
             self.assertEqual(switches.read_bytes(), old)
 
+    def test_turbo_mode_writes_null_blitter_overrides_prefs_dylib_and_restores_cleanly(self):
+        self.simulator(PRO, "Test phone", "iPhone-15-Pro", runtime=light_device.IOS_18_6)
+        os.environ["ATTRAPP_IOS_18_6"] = "1"
+        os.environ["ATTRAPP_TURBO"] = "1"
+        os.environ["ATTRAPP_TURBO_EXTRA_JOBS"] = "com.apple.locationd"
+        root = self.root / "18.6"
+        daemons = root / "System/Library/LaunchDaemons"
+        angels = root / "System/Library/LaunchAngels"
+        daemons.mkdir(parents=True)
+        angels.mkdir(parents=True)
+        for name in ("com.apple.SpringBoard", "com.apple.configd_sim", "com.apple.backboardd",
+                     "com.apple.gamed", "com.apple.locationd", "com.apple.mobileassetd"):
+            (daemons / (name + ".plist")).write_bytes(plistlib.dumps({"Label": name, "Program": f"/usr/libexec/{name}"}))
+        (daemons / "com.apple.nsurlsessiond.plist").write_bytes(plistlib.dumps({
+            "Label": "com.apple.nsurlsessiond", "Program": "/usr/libexec/nsurlsessiond",
+            "MachServices": {"com.apple.nsurlsessiond": True},
+            "QueueDirectories": ["/var/mobile/Library/com.apple.nsurlsessiond-launchd"],
+        }))
+        (angels / "com.apple.InputUI.plist").write_bytes(plistlib.dumps({"Label": "com.apple.InputUI", "Program": "/usr/libexec/InputUI"}))
+        target = dict(identifier=light_device.IOS_18_6, version="18.6", isAvailable=True,
+                      buildversion="22G86", runtimeRoot=str(root))
+        runtime_list = json.dumps(dict(runtimes=[target]))
+        lab = shared_device.lab()
+        fake_dylib = self.root / "fake-turbo-ui.dylib"
+        fake_dylib.write_bytes(b"fake-dylib")
+        # Seed pre-existing framebuffer config and one preference to verify exact restoration on light off.
+        fb = light_device.framebuffer_config(PRO)
+        fb.parent.mkdir(parents=True, exist_ok=True)
+        fb_orig = b'{"renderer":"metal"}'
+        fb.write_bytes(fb_orig)
+        pref = light_device.SIMULATORS / PRO / "data/Library/Preferences/com.apple.Preferences.plist"
+        pref.parent.mkdir(parents=True, exist_ok=True)
+        pref_orig = plistlib.dumps({"ExistingKey": True}, fmt=plistlib.FMT_BINARY)
+        pref.write_bytes(pref_orig)
+        with (patch.object(subprocess, "check_output", return_value=runtime_list),
+              patch.object(lab.runtimes, "newest", side_effect=AssertionError("Wrong runtime")),
+              patch.object(shared_device, "home_screen", return_value=Path("/built/shell")),
+              patch.object(shared_device, "turbo_ui", return_value=fake_dylib)):
+            rec = light_device.apply(PRO, "empty")
+            self.assertEqual((rec["level"], rec["turbo"], rec["lazy"], rec["notifications"], rec["idleExit"]),
+                             ("empty", True, False, False, 20))
+            self.assertEqual(json.loads(fb.read_text()), lab.TURBO_FRAMEBUFFER_CONFIG)
+            self.assertEqual(light_device.turbo_insert_path(PRO).read_bytes(), b"fake-dylib")
+            self.assertFalse(plistlib.loads(pref.read_bytes())["KeyboardDictationEnabled"])
+            off = plistlib.loads(light_device.switches(PRO).read_bytes())
+            self.assertTrue(off["com.apple.SpringBoard"])
+            self.assertTrue(off["com.apple.mobileassetd"])
+            # Core daemons keep their original Apple labels so LaunchServices/FrontBoard/CoreSimulator identity checks stay intact.
+            for original_kept in ("com.apple.configd_sim", "com.apple.InputUI", "com.apple.gamed", "com.apple.locationd"):
+                self.assertFalse(off[original_kept])
+                self.assertNotIn(lab.OPT_LABEL + original_kept, off)
+            # Early-boot backboardd and lazy daemons get OPT_LABEL overrides carrying TURBO_ENV.
+            for overridden in ("com.apple.backboardd", "com.apple.nsurlsessiond"):
+                self.assertTrue(off[overridden])
+                self.assertFalse(off[lab.OPT_LABEL + overridden])
+                ov = plistlib.loads((light_device.home_job(PRO, lab).parent / f"{lab.OPT_LABEL}{overridden}.plist").read_bytes())
+                self.assertEqual(ov["EnvironmentVariables"]["CA_DISABLE_RENDER"], "1")
+                self.assertEqual(ov["EnvironmentVariables"]["MallocSpaceEfficient"], "1")
+            nsurl = plistlib.loads((light_device.home_job(PRO, lab).parent / f"{lab.OPT_LABEL}com.apple.nsurlsessiond.plist").read_bytes())
+            self.assertNotIn("QueueDirectories", nsurl)
+            self.assertEqual(nsurl["MachServices"], {"com.apple.nsurlsessiond": True})
+            acc_pref = plistlib.loads((light_device.SIMULATORS / PRO / "data/Library/Preferences/com.apple.Accessibility.plist").read_bytes())
+            self.assertNotIn("EnhancedBackgroundContrastEnabled", acc_pref)
+            home_env = plistlib.loads(light_device.home_job(PRO, lab).read_bytes())["EnvironmentVariables"]
+            self.assertEqual((home_env["HOMESCREEN_TURBO"], home_env["HOMESCREEN_IDLE_EXIT"], home_env["CA_DISABLE_RENDER"], home_env["ATTRAPP_TURBO_UI"]),
+                             ("1", "20", "1", "1"))
+            self.assertTrue(light_device.remove(PRO))
+        self.assertEqual(fb.read_bytes(), fb_orig)
+        self.assertEqual(pref.read_bytes(), pref_orig)
+        self.assertFalse((light_device.SIMULATORS / PRO / "data/Library/Preferences/com.apple.assistant.support.plist").exists())
+        self.assertFalse(light_device.turbo_insert_path(PRO).exists())
+        self.assertEqual(list(light_device.home_job(PRO, lab).parent.glob(f"{lab.OPT_LABEL}*.plist")), [])
+
+    def test_turbo_mode_rolls_back_all_files_when_record_write_fails(self):
+        self.simulator(PRO, "Test phone", "iPhone-15-Pro", runtime=light_device.IOS_18_6)
+        os.environ["ATTRAPP_IOS_18_6"] = "1"
+        os.environ["ATTRAPP_TURBO"] = "1"
+        root = self.root / "18.6"
+        daemons = root / "System/Library/LaunchDaemons"
+        daemons.mkdir(parents=True)
+        for name in ("com.apple.SpringBoard", "com.apple.configd_sim"):
+            (daemons / (name + ".plist")).write_bytes(plistlib.dumps({"Label": name}))
+        runtime_list = json.dumps(dict(runtimes=[dict(identifier=light_device.IOS_18_6, version="18.6", isAvailable=True,
+                                                      buildversion="22G86", runtimeRoot=str(root))]))
+        lab = shared_device.lab()
+        fake_dylib = self.root / "fake-turbo-ui.dylib"
+        fake_dylib.write_bytes(b"fake-dylib")
+        with (patch.object(subprocess, "check_output", return_value=runtime_list),
+              patch.object(shared_device, "home_screen", return_value=Path("/built/shell")),
+              patch.object(shared_device, "turbo_ui", return_value=fake_dylib),
+              patch.object(light_device, "_keep", side_effect=OSError("disk full"))):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                light_device.apply(PRO, "empty")
+        self.assertFalse(light_device.framebuffer_config(PRO).exists())
+        self.assertFalse(light_device.turbo_insert_path(PRO).exists())
+        self.assertFalse(light_device.home_job(PRO, lab).exists())
+        self.assertEqual(list(light_device.home_job(PRO, lab).parent.glob(f"{lab.OPT_LABEL}*.plist")), [])
+        self.assertIsNone(light_device.state(PRO))
+
+    def test_turbo_lazy_compat_enables_on_demand_framework_daemons_status_bar_and_notifications(self):
+        self.simulator(PRO, "Test phone", "iPhone-15-Pro", runtime=light_device.IOS_18_6)
+        root = self.root / "18.6"
+        daemons = root / "System/Library/LaunchDaemons"
+        daemons.mkdir(parents=True)
+        for name in ("com.apple.SpringBoard", "com.apple.configd_sim", "com.apple.backboardd", "com.apple.lsd", "com.apple.systemstatusd", "com.apple.usernotificationsd", "com.apple.locationd", "com.apple.storekitd", "com.apple.appstored", "com.apple.akd"):
+            (daemons / (name + ".plist")).write_bytes(plistlib.dumps({"Label": name, "Program": f"/usr/libexec/{name}"}))
+        for name in ("com.apple.assetsd", "com.apple.nsurlsessiond", "com.apple.apsd", "com.apple.swcd", "com.apple.itunesstored"):
+            (daemons / (name + ".plist")).write_bytes(plistlib.dumps({
+                "Label": name, "Program": f"/usr/libexec/{name}",
+                "MachServices": {name: True}, "KeepAlive": True, "QueueDirectories": ["/tmp/q"],
+            }))
+        for name in ("com.apple.photos.ImageConversionService", "com.apple.mobileassetd"):
+            (daemons / (name + ".plist")).write_bytes(plistlib.dumps({
+                "Label": name, "Program": f"/usr/libexec/{name}", "MachServices": {name: True},
+            }))
+        runtime_list = json.dumps(dict(runtimes=[dict(identifier=light_device.IOS_18_6, version="18.6", isAvailable=True,
+                                                      buildversion="22G86", runtimeRoot=str(root))]))
+        lab = shared_device.lab()
+        fake_dylib = self.root / "fake-turbo-ui.dylib"
+        fake_dylib.write_bytes(b"fake-dylib")
+        with (patch.dict(os.environ, {"ATTRAPP_IOS_18_6": "1", "ATTRAPP_TURBO": "1", "ATTRAPP_TURBO_LAZY": "1"}),
+              patch.object(subprocess, "check_output", return_value=runtime_list),
+              patch.object(shared_device, "home_screen", return_value=Path("/built/shell")),
+              patch.object(shared_device, "turbo_ui", return_value=fake_dylib)):
+            rec = light_device.apply(PRO, "empty")
+            self.assertEqual((rec["turbo"], rec["lazy"], rec["notifications"]), (True, True, True))
+            off = plistlib.loads(light_device.switches(PRO).read_bytes())
+            for original_kept in ("com.apple.lsd", "com.apple.systemstatusd", "com.apple.usernotificationsd", "com.apple.locationd", "com.apple.storekitd", "com.apple.appstored", "com.apple.akd"):
+                self.assertFalse(off[original_kept])
+                self.assertNotIn(lab.OPT_LABEL + original_kept, off)
+            for lazy_name in ("com.apple.assetsd", "com.apple.nsurlsessiond", "com.apple.apsd", "com.apple.swcd", "com.apple.itunesstored"):
+                self.assertTrue(off[lazy_name])
+                self.assertFalse(off[lab.OPT_LABEL + lazy_name])
+                ov = plistlib.loads((light_device.home_job(PRO, lab).parent / f"{lab.OPT_LABEL}{lazy_name}.plist").read_bytes())
+                self.assertNotIn("KeepAlive", ov)
+                self.assertNotIn("QueueDirectories", ov)
+            self.assertFalse(off["com.apple.photos.ImageConversionService"])
+            self.assertTrue(off["com.apple.mobileassetd"])
+            # Full-suite compat mode disables turbo_ui.dylib and Accessibility overrides by default.
+            self.assertFalse(light_device.turbo_insert_path(PRO).exists())
+            self.assertFalse((light_device.SIMULATORS / PRO / "data/Library/Preferences/com.apple.Accessibility.plist").exists())
+            home_env = plistlib.loads(light_device.home_job(PRO, lab).read_bytes())["EnvironmentVariables"]
+            self.assertEqual((home_env["HOMESCREEN_STATUS_BAR"], home_env["HOMESCREEN_NOTIFICATIONS"]), ("1", "1"))
+            self.assertNotIn("ATTRAPP_TURBO_UI", home_env)
+            self.assertTrue(light_device.remove(PRO))
+
     def create(self, made=None, **environment):
         """`simctl create` as the stand-in gets it, with Apple's simctl stood in for: the code, what Apple's was asked, stdout, stderr."""
         made = made or subprocess.CompletedProcess([], 0, stdout=PRO + "\n")

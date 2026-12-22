@@ -516,7 +516,7 @@ FIELDS = {"report", "installation", "hours", "attrapp", "commit", "date", "chang
           "update", "auto", "behind", "updated", "stats", "send", "attrappCommands",
           # the settings under "simctl", whose names are settings.json's
           "override", "seconds", "journal", "recorder", "route", "sharedStatusBar", "sharedLog", "sharedHeavy", "light", "lightAround", "lightNote", "sharedNote", "lightKeyboard",
-          "lightNotifications", "lightNotificationAnswer", "lightLazy", "lightIdleExit", "lightWatch", "lightPermissionAnswer"}
+          "lightNotifications", "lightNotificationAnswer", "lightLazy", "lightIdleExit", "lightWatch", "lightPermissionAnswer", "lightTurbo"}
 
 
 def vocabulary():

@@ -114,6 +114,83 @@ TEST_JOBS = ("com.apple.installcoordinationd", "com.apple.mobile.installd", "com
              "com.apple.coredevice.dtconfigurationd", "com.apple.instruments.deviceservice", "com.apple.dt.automationmode-writer",
              "com.apple.gamed", "com.apple.pasteboard.pasted", "com.apple.fontservicesd", "com.apple.TextInput.kbd", "com.apple.FileCoordination",
              "com.apple.locationd")
+# Strict minimal daemon set for headless CI tests (ATTRAPP_TURBO=1 / simctl.lightTurbo): drops logging,
+# mobileassetd, assistantd/Siri, profiled, locationd, status bar daemons, notifications and lazy_copies,
+# while keeping UI tests, software keyboard (via pre-seeded preferences), pasteboard, FileCoordination
+# and on-demand gamed (avoiding iOS 18's ~11 s Game Mode launch stall).
+TURBO_JOBS = ("com.apple.backboardd", "com.apple.runningboardd",
+              "com.apple.cfprefsd.xpc.daemon", "com.apple.cfprefsd.xpc.daemon.system",
+              "com.apple.notifyd", "com.apple.distnoted.xpc.daemon",
+              "com.apple.securityd", "com.apple.trustd", "com.apple.tccd", "com.apple.mobilegestalt.xpc",
+              "com.apple.lsd", "com.apple.containermanagerd", "com.apple.containermanagerd.system",
+              "com.apple.installcoordinationd", "com.apple.mobile.installd", "com.apple.pluginkit.pkd",
+              "com.apple.instruments.deviceservice", "com.apple.dt.automationmode-writer",
+              "com.apple.coredevice.dtappserviced", "com.apple.coredevice.dtdeviceinfod",
+              "com.apple.coredevice.dtuhidd", "com.apple.coredevice.dthidd", "com.apple.coredevice.dtconfigurationd",
+              "com.apple.fontservicesd", "com.apple.TextInput.kbd", "com.apple.configd_sim",
+              "com.apple.CoreSimulator.bridge", "com.apple.nanoregistryd", "com.apple.datamigrator",
+              "com.apple.gamed", "com.apple.pasteboard.pasted", "com.apple.FileCoordination")
+# Always kept strictly on demand in turbo mode (SELF_STARTING/LaunchEvents stripped -> 0 MB when unused,
+# wakes only when an app initiates a background URLSession and is reaped after idle_exit).
+TURBO_LAZY_JOBS = ("com.apple.nsurlsessiond",)
+# Early boot daemons that start before homescreen's ApplyTurboEnvironment() runs launchctl setenv and
+# therefore need an explicit OPT_LABEL override plist to carry TURBO_ENV at launch. Other kept daemons
+# keep their original com.apple.* labels so FrontBoard/LaunchServices/CoreSimulator identity checks stay intact.
+TURBO_ENV_OVERRIDE_JOBS = ("com.apple.backboardd",)
+# Additional framework daemons made lazily on demand when ATTRAPP_TURBO_LAZY=1 (for full suites that
+# exercise Photos, Contacts, StoreKit, FileProvider, Push, Spotlight, Universal Links, or share sheets).
+TURBO_COMPAT_LAZY_EXTRA = (
+    "com.apple.apsd",
+    "com.apple.searchd",
+    "com.apple.swcd",
+    "com.apple.itunesstored",
+    "com.apple.amsaccountsd",
+    "com.apple.WebBookmarks.webbookmarksd",
+)
+# Daemons kept at their original com.apple.* labels under ATTRAPP_TURBO_LAZY=1:
+# - com.apple.locationd spins at ~1.4 cores/sim if renamed/stripped, but sits at 0.0% CPU / 18 MB
+#   under its original label on iOS 18.6.
+# - com.apple.storekitd, com.apple.appstored, and com.apple.akd have no RunAtLoad/KeepAlive (0 MB idle)
+#   and preserve native StoreKit sheet / entitlement checks under their original labels.
+TURBO_COMPAT_ORIGINAL_JOBS = (
+    "com.apple.locationd",
+    "com.apple.storekitd",
+    "com.apple.appstored",
+    "com.apple.akd",
+)
+# Heavy or noisy pure on-demand daemons kept off even when ATTRAPP_TURBO_LAZY=1 enables on_demand().
+TURBO_ON_DEMAND_SKIP = (
+    "com.apple.mobileassetd", "com.apple.diagnosticd", "com.apple.logd", "com.apple.logd_helper",
+    "com.apple.cloudphotod", "com.apple.cloudphotod.sync", "com.apple.mediaanalysisd.service",
+    "com.apple.spotlightknowledged.updater", "com.apple.assistivetouchd", "com.apple.AssetCacheLocatorService",
+)
+
+
+def framebuffer_config(udid):
+    """Per-device SimFramebufferServer configuration (NullBlitter in turbo mode)."""
+    return SIMULATORS / udid / "data/var/run/framebufferServer/config.json"
+
+
+def turbo_insert_path(udid):
+    """Where turbo mode places the UIKit animation accelerator dylib inside the device."""
+    return SIMULATORS / udid / "data/Library/attrapp/insert/attrapp-turbo-ui.dylib"
+
+
+def _turbo_enabled():
+    choice = os.environ.get("ATTRAPP_TURBO")
+    if choice in ("0", "1"):
+        return choice == "1"
+    try:
+        return bool(settings.value("simctl.lightTurbo"))
+    except ValueError:
+        return False
+
+
+def _turbo_ui_enabled(turbo_lazy):
+    choice = os.environ.get("ATTRAPP_TURBO_UI")
+    if choice in ("0", "1"):
+        return choice == "1"
+    return not turbo_lazy
 
 
 def simulator(udid):
@@ -198,30 +275,51 @@ def _apply_held(udid, level):
     asked = level
     if level == "empty" and not empty_model(device.get("deviceType")):
         level = "slim"
+    turbo = level == "empty" and _turbo_enabled()
+    turbo_lazy = turbo and os.environ.get("ATTRAPP_TURBO_LAZY") == "1"
+    turbo_status_bar = turbo and (turbo_lazy or os.environ.get("ATTRAPP_TURBO_STATUS_BAR") == "1")
     keyboard = level == "empty" and bool(settings.value("simctl.lightKeyboard"))
-    notifications = level == "empty" and bool(settings.value("simctl.lightNotifications"))
-    lazy = level == "empty" and bool(settings.value("simctl.lightLazy"))
+    notifications = level == "empty" and ((bool(settings.value("simctl.lightNotifications")) if turbo_lazy else False) if turbo
+                                          else bool(settings.value("simctl.lightNotifications")))
+    lazy = level == "empty" and (turbo_lazy if turbo else bool(settings.value("simctl.lightLazy")))
     # An Apple Watch's companions only with simctl.lightWatch: none is paired, and they were some 0.4 GB (TODO T45).
-    watch = bool(settings.value("simctl.lightWatch"))
+    watch = False if turbo else bool(settings.value("simctl.lightWatch"))
     idle_exit = int(settings.value("simctl.lightIdleExit")) if level == "empty" else 0
+    if turbo:
+        idle_exit = min(idle_exit, 20) if idle_exit > 0 else 20
     answer = str(settings.value("simctl.lightPermissionAnswer") or "none") if level == "empty" else None
     _remove(udid)
     # What this call writes, and the list somebody else had made: a write that fails half way takes the rest away again
     # and puts that list back, so that the device is whole, as `create` then says, and not half light with no record
     # that `attrapp light … off` could undo (review of 6 December, partial-apply.json).
     written, before = [], switches(udid).read_bytes() if switches(udid).exists() else None
+    fb_before = framebuffer_config(udid).read_bytes() if turbo and framebuffer_config(udid).exists() else None
+    prefs_before = {}
+    if turbo:
+        tool = shared_device.lab()
+        prefs_dir = SIMULATORS / udid / "data/Library/Preferences"
+        for name in tool.TURBO_PREFS:
+            pref_path = prefs_dir / name
+            prefs_before[name] = _encoded(pref_path.read_bytes()) if pref_path.exists() else None
     # The list as it was is kept before the first file is written: a process ended between the writes, where no except
     # runs, left the home-screen job and SpringBoard off with no record, and `off` then took the job away and left
     # SpringBoard off, a device with no home screen at all (review of 10 December). `_remove` puts it back from here.
-    _write(pending(udid), (json.dumps(dict(since=time.time(), previousSwitches=_encoded(before))) + "\n").encode())
+    pending_record = dict(since=time.time(), previousSwitches=_encoded(before))
+    if turbo:
+        pending_record["turbo"] = True
+        pending_record["previousFramebufferConfig"] = _encoded(fb_before)
+        pending_record["previousTurboPrefs"] = prefs_before
+    _write(pending(udid), (json.dumps(pending_record) + "\n").encode())
     try:
         made = _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer, written, watch, before,
-                      runtime_root=root)
+                      runtime_root=root, turbo=turbo, turbo_status_bar=turbo_status_bar, fb_before=fb_before, prefs_before=prefs_before)
     except BaseException:
         for path in reversed(written):
             path.unlink(missing_ok=True)
         if before is not None:
             _write(switches(udid), before)
+        if turbo:
+            _restore_turbo_files(udid, _encoded(fb_before), prefs_before)
         pending(udid).unlink(missing_ok=True)
         raise
     pending(udid).unlink(missing_ok=True)
@@ -229,7 +327,7 @@ def _apply_held(udid, level):
 
 
 def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer, written, watch=True, before=None,
-           *, runtime_root=None):
+           *, runtime_root=None, turbo=False, turbo_status_bar=False, fb_before=None, prefs_before=None):
     """The writing of `apply`; every file it writes goes into `written` before it is written."""
     switches(udid).parent.mkdir(parents=True, exist_ok=True)
     if level == "slim":
@@ -244,32 +342,81 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
         folder.mkdir(parents=True, exist_ok=True)
         job = home_job(udid, tool)
         job.parent.mkdir(parents=True, exist_ok=True)
+        turbo_env = {}
+        turbo_ui = turbo and _turbo_ui_enabled(lazy)
+        if turbo:
+            turbo_env = dict(tool.TURBO_ENV)
+            if turbo_ui:
+                turbo_env["ATTRAPP_TURBO_UI"] = "1"
+            if os.environ.get("ATTRAPP_STRIP_FX") == "1":
+                turbo_env["ATTRAPP_STRIP_FX"] = "1"
+            fb_path = framebuffer_config(udid)
+            fb_path.parent.mkdir(parents=True, exist_ok=True)
+            _write(fb_path, json.dumps(tool.TURBO_FRAMEBUFFER_CONFIG).encode())
+            prefs_dir = SIMULATORS / udid / "data/Library/Preferences"
+            prefs_dir.mkdir(parents=True, exist_ok=True)
+            for pref_name, pref_values in tool.TURBO_PREFS.items():
+                if not turbo_ui and pref_name == "com.apple.Accessibility.plist":
+                    continue
+                _write(prefs_dir / pref_name, plistlib.dumps(pref_values, fmt=plistlib.FMT_BINARY))
+            if turbo_ui:
+                insert_dst = turbo_insert_path(udid)
+                insert_dst.parent.mkdir(parents=True, exist_ok=True)
+                dylib_src = shared_device.turbo_ui(tool)
+                written.append(insert_dst)
+                _write(insert_dst, dylib_src.read_bytes())
         written.append(job)
+        home_env = {"HOMESCREEN_CONTROL": str(switches(udid).with_name("attrapp.sock")), "HOMESCREEN_HEAVY": str(settings.value("simctl.sharedHeavy")),
+                    "HOMESCREEN_ONE_APP": "1",
+                    **({"HOMESCREEN_KEYBOARD": "1"} if keyboard else {}),
+                    **({"HOMESCREEN_NOTIFICATIONS": "1", "HOMESCREEN_NOTIFICATION_ANSWER": str(settings.value("simctl.lightNotificationAnswer"))}
+                       if notifications else {}),
+                    **({"HOMESCREEN_IDLE_EXIT": str(idle_exit)} if idle_exit > 0 else {}), "HOMESCREEN_ALERTS": answer,
+                    **({"HOMESCREEN_TURBO": "1", **({"HOMESCREEN_STATUS_BAR": "1"} if turbo_status_bar else {}), **turbo_env} if turbo else {})}
         _write(job, plistlib.dumps({
             "Label": tool.HOME_IDENTIFIER, "Program": str(shared_device.home_screen(tool, **layout)), "RootedSimulatorPath": True, "ProgramArguments": ["SpringBoard"],
             "MachServices": {name: True for name in (*tool.SHELL_SERVICES, *([tool.KEYBOARD_SERVICE] if keyboard else []),
                                                      *(tool.NOTIFICATION_SERVICES if notifications else ()), tool.ALERT_SERVICE)},
             "RunAtLoad": True, "POSIXSpawnType": "App",
             # HOMESCREEN_ONE_APP: one app in front at a time, the one before it in the background, as on an iPhone.
-            "EnvironmentVariables": {"HOMESCREEN_CONTROL": str(switches(udid).with_name("attrapp.sock")), "HOMESCREEN_HEAVY": str(settings.value("simctl.sharedHeavy")),
-                                     "HOMESCREEN_ONE_APP": "1",
-                                     **({"HOMESCREEN_KEYBOARD": "1"} if keyboard else {}),
-                                     **({"HOMESCREEN_NOTIFICATIONS": "1", "HOMESCREEN_NOTIFICATION_ANSWER": str(settings.value("simctl.lightNotificationAnswer"))}
-                                        if notifications else {}),
-                                     **({"HOMESCREEN_IDLE_EXIT": str(idle_exit)} if idle_exit > 0 else {}), "HOMESCREEN_ALERTS": answer},
+            "EnvironmentVariables": home_env,
             "StandardOutPath": str(folder / "home.ndjson"), "StandardErrorPath": str(folder / "home-stderr.txt")}, fmt=plistlib.FMT_XML))
-        keep = {*tool.APP_JOBS, *tool.STATUS_JOBS, *tool.LOG_JOBS, *TEST_JOBS, tool.HOME_IDENTIFIER, *(tool.KEYBOARD_JOBS if keyboard else ()),
-                *(tool.NOTIFICATION_JOBS if notifications else ()), *(tool.on_demand(udid, events=False, asked=False, **runtime) if lazy else ())}
-        if runtime_root:
-            # Without NetworkInformation_sim, iOS 18.6 keeps asking for dictation
-            # availability when a text field gets focus and never becomes idle.
-            keep.add("com.apple.configd_sim")
-        if lazy and not watch:                       # the launcher is among the jobs left on to be asked for
-            keep -= set(tool.WATCH_LAUNCHER)
-        for label, copy in (tool.lazy_copies(besides=keep, **runtime) if lazy else {}).items():
-            written.append(job.parent / f"{label}.plist")
-            _write(job.parent / f"{label}.plist", plistlib.dumps(copy, fmt=plistlib.FMT_XML))
-            keep.add(label)
+        if turbo:
+            extra_jobs = tuple(s.strip() for s in os.environ.get("ATTRAPP_TURBO_EXTRA_JOBS", "").split(",") if s.strip())
+            extra_lazy = tuple(s.strip() for s in os.environ.get("ATTRAPP_TURBO_EXTRA_LAZY_JOBS", "").split(",") if s.strip())
+            lazy_set = {*TURBO_LAZY_JOBS, *extra_lazy}
+            if lazy:
+                lazy_set |= ({*tool.FRAMEWORK_DAEMONS, *TURBO_COMPAT_LAZY_EXTRA} - set(TURBO_COMPAT_ORIGINAL_JOBS))
+            keep = {tool.HOME_IDENTIFIER, *TURBO_JOBS, *(["com.apple.InputUI"] if keyboard else ()),
+                    *(tool.STATUS_JOBS if turbo_status_bar else ()),
+                    *(tool.NOTIFICATION_JOBS if notifications else ()),
+                    *(TURBO_COMPAT_ORIGINAL_JOBS if lazy else ()),
+                    *extra_jobs, *lazy_set}
+            if lazy:
+                keep |= (set(tool.on_demand(udid, events=False, asked=False, **runtime))
+                         - set(TURBO_ON_DEMAND_SKIP) - set(tool.WATCH_LAUNCHER))
+            override_targets = {*TURBO_ENV_OVERRIDE_JOBS, *lazy_set}
+            overridden_originals = set()
+            for new_label, (orig_label, copy) in tool.override_jobs(override_targets, turbo_env,
+                                                                    lazy_labels=lazy_set, **runtime).items():
+                written.append(job.parent / f"{new_label}.plist")
+                _write(job.parent / f"{new_label}.plist", plistlib.dumps(copy, fmt=plistlib.FMT_XML))
+                overridden_originals.add(orig_label)
+                keep.add(new_label)
+            keep -= overridden_originals
+        else:
+            keep = {*tool.APP_JOBS, *tool.STATUS_JOBS, *tool.LOG_JOBS, *TEST_JOBS, tool.HOME_IDENTIFIER, *(tool.KEYBOARD_JOBS if keyboard else ()),
+                    *(tool.NOTIFICATION_JOBS if notifications else ()), *(tool.on_demand(udid, events=False, asked=False, **runtime) if lazy else ())}
+            if runtime_root:
+                # Without NetworkInformation_sim, iOS 18.6 keeps asking for dictation
+                # availability when a text field gets focus and never becomes idle.
+                keep.add("com.apple.configd_sim")
+            if lazy and not watch:                       # the launcher is among the jobs left on to be asked for
+                keep -= set(tool.WATCH_LAUNCHER)
+            for label, copy in (tool.lazy_copies(besides=keep, **runtime) if lazy else {}).items():
+                written.append(job.parent / f"{label}.plist")
+                _write(job.parent / f"{label}.plist", plistlib.dumps(copy, fmt=plistlib.FMT_XML))
+                keep.add(label)
         # A device that has not booted yet has only the runtime's jobs; the ones CoreSimulator writes into it at its
         # first boot are not in the list then and are on, which is what a test needs of them. A device made light again
         # after it has booted, by `renew` or `attrapp light`, has them in its own folder, and they stay on there as well:
@@ -280,11 +427,14 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
                 own.add(plistlib.loads(path.read_bytes()).get("Label"))
             except (OSError, ValueError):
                 continue
-        off = {label: label not in keep and label not in own for label in tool.jobs(udid, **runtime)}
-        if runtime_root and (off.get("com.apple.SpringBoard") is not True or off.get("com.apple.configd_sim") is not False):
+        all_labels = set(tool.jobs(udid, **runtime)) | {label for label in own if label}
+        off = {label: label not in keep and label not in own for label in sorted(all_labels)}
+        configd_label = (tool.OPT_LABEL + "com.apple.configd_sim") if (turbo and (tool.OPT_LABEL + "com.apple.configd_sim") in off) else "com.apple.configd_sim"
+        if runtime_root and (off.get("com.apple.SpringBoard") is not True or off.get(configd_label) is not False):
             raise ValueError("Unexpected iOS 18.6 launch job selection")
         told = str(settings.value("simctl.lightNotificationAnswer"))
-        said = (f"almost nothing of iOS runs in it: {sum(off.values())} jobs are off and the lab's home-screen process is in SpringBoard's place. "
+        said = (f"almost nothing of iOS runs in it: {sum(off.values())} jobs are off and the lab's home-screen process is in SpringBoard's place"
+                + (" (turbo headless mode: NullBlitter, CA_DISABLE_RENDER, space-efficient malloc and fast UI transitions)" if turbo else "") + ". "
                 + ("Keys typed in a test reach the app; none of the system's own screens are there" if keyboard
                    else "It has no keyboard, so nothing can be typed, and none of the system's own screens")
                 + ((f". An app's notifications reach it, and its question to send them is answered {told} when nobody taps" if told in ("allow", "deny")
@@ -305,6 +455,10 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
         record["notifications"] = notifications
         record["lazy"], record["idleExit"], record["permissionAnswer"] = lazy, idle_exit, answer
         record["watch"] = watch
+        if turbo:
+            record["turbo"] = True
+            record["previousFramebufferConfig"] = _encoded(fb_before)
+            record["previousTurboPrefs"] = prefs_before
     _keep(udid, record)
     return record
 
@@ -388,6 +542,26 @@ def remove(udid):
         return _remove(udid)
 
 
+def _restore_turbo_files(udid, previous_fb, previous_prefs):
+    """Restore or remove files created by turbo mode (NullBlitter config, preferences, insert dylib)."""
+    fb_path = framebuffer_config(udid)
+    if previous_fb is not None:
+        fb_path.parent.mkdir(parents=True, exist_ok=True)
+        _write(fb_path, base64.b64decode(previous_fb, validate=True))
+    else:
+        fb_path.unlink(missing_ok=True)
+    if isinstance(previous_prefs, dict):
+        prefs_dir = SIMULATORS / udid / "data/Library/Preferences"
+        for name, encoded in previous_prefs.items():
+            pref_path = prefs_dir / name
+            if encoded is not None:
+                pref_path.parent.mkdir(parents=True, exist_ok=True)
+                _write(pref_path, base64.b64decode(encoded, validate=True))
+            else:
+                pref_path.unlink(missing_ok=True)
+    turbo_insert_path(udid).unlink(missing_ok=True)
+
+
 def _remove(udid):
     record, unfinished = state(udid), _pending(udid)
     if not record and not unfinished:
@@ -397,20 +571,26 @@ def _remove(udid):
         raise ValueError(f"{device.get('name')} is not shut down; shut it down before its list of jobs is taken away")
     # An apply that was ended before its record was kept wrote some of its files: the list it found is in its own file,
     # and what it wrote may be either level's, so the lab's jobs go as well.
-    previous = (unfinished or record).get("previousSwitches")
+    source = unfinished or record
+    previous = source.get("previousSwitches")
     if previous is not None:
         original = base64.b64decode(previous, validate=True)
         switches(udid).parent.mkdir(parents=True, exist_ok=True)
         _write(switches(udid), original)
     else:
         switches(udid).unlink(missing_ok=True)
+    if source.get("turbo"):
+        _restore_turbo_files(udid, source.get("previousFramebufferConfig"), source.get("previousTurboPrefs"))
     if unfinished:
         _remove_lab_jobs(udid)
     elif record.get("level") == "empty":
         lab = shared_device.lab()
         home_job(udid, lab).unlink(missing_ok=True)
-        for copy in home_job(udid, lab).parent.glob(f"{lab.LAZY_LABEL}*.plist"):
-            copy.unlink()                            # a whole boot would find two jobs for one service
+        for prefix in (lab.LAZY_LABEL, getattr(lab, "OPT_LABEL", None)):
+            if not prefix:
+                continue
+            for copy in home_job(udid, lab).parent.glob(f"{prefix}*.plist"):
+                copy.unlink()                            # a whole boot would find two jobs for one service
     (DEVICES / udid / "light.json").unlink(missing_ok=True)
     pending(udid).unlink(missing_ok=True)
     return True
@@ -429,6 +609,10 @@ def _remove_lab_jobs(udid):
     """The lab's home-screen job and its copies of jobs, where no record says the device is light. True when there were."""
     lab = shared_device.lab()
     found = [home_job(udid, lab), *home_job(udid, lab).parent.glob(f"{lab.LAZY_LABEL}*.plist")]
+    opt_label = getattr(lab, "OPT_LABEL", None)
+    if opt_label:
+        found.extend(home_job(udid, lab).parent.glob(f"{opt_label}*.plist"))
+    found.append(turbo_insert_path(udid))
     found = [path for path in found if path.exists()]
     for path in found:
         path.unlink()

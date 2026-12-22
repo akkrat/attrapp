@@ -27,7 +27,8 @@
     "lightLazy": true,
     "lightIdleExit": 60,
     "lightWatch": false,
-    "lightPermissionAnswer": "ask"
+    "lightPermissionAnswer": "ask",
+    "lightTurbo": false
   },
   "update": {
     "auto": false

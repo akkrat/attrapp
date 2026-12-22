@@ -172,6 +172,23 @@ def home_screen(tool, *, display_table=None):
     return folder / "SpringBoard"
 
 
+def turbo_ui(tool):
+    """The turbo UI dylib, built once for each state of its source: a build is never written over."""
+    mark = hashlib.sha256((ROOT / "device/turbo_ui.m").read_bytes()).hexdigest()[:12]
+    folder = ROOT / "build" / f"turbo-ui-{mark}"
+    target = folder / "attrapp-turbo-ui.dylib"
+    if not target.exists():
+        mine = folder.with_name(f"{folder.name}.{os.getpid()}")
+        tool.build_turbo_ui(mine)
+        try:
+            mine.rename(folder)
+        except OSError:
+            if not target.exists():
+                raise
+            shutil.rmtree(mine, ignore_errors=True)
+    return target
+
+
 def may_bring_up():
     """Raise PermissionError if this shell may not write where `up` writes beside CoreSimulator: a sandboxed shell, which
     can still reach the Simulator. Asked at a served boot, which leaves the host down until a command needs it."""
