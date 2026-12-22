@@ -139,16 +139,24 @@ TURBO_LAZY_JOBS = ("com.apple.nsurlsessiond",)
 TURBO_ENV_OVERRIDE_JOBS = ("com.apple.backboardd",)
 # Additional framework daemons made lazily on demand when ATTRAPP_TURBO_LAZY=1 (for full suites that
 # exercise Photos, Contacts, StoreKit, FileProvider, Push, Spotlight, Universal Links, or share sheets).
-# Note: com.apple.locationd is intentionally excluded here because on iOS 18.6 without logging/routing
-# daemons it spins in a tight launchd lookup loop (~1.4 cores/sim); add via ATTRAPP_TURBO_EXTRA_JOBS if needed.
 TURBO_COMPAT_LAZY_EXTRA = (
     "com.apple.apsd",
     "com.apple.searchd",
     "com.apple.swcd",
     "com.apple.itunesstored",
-    "com.apple.appstored",
     "com.apple.amsaccountsd",
     "com.apple.WebBookmarks.webbookmarksd",
+)
+# Daemons kept at their original com.apple.* labels under ATTRAPP_TURBO_LAZY=1:
+# - com.apple.locationd spins at ~1.4 cores/sim if renamed/stripped, but sits at 0.0% CPU / 18 MB
+#   under its original label on iOS 18.6.
+# - com.apple.storekitd, com.apple.appstored, and com.apple.akd have no RunAtLoad/KeepAlive (0 MB idle)
+#   and preserve native StoreKit sheet / entitlement checks under their original labels.
+TURBO_COMPAT_ORIGINAL_JOBS = (
+    "com.apple.locationd",
+    "com.apple.storekitd",
+    "com.apple.appstored",
+    "com.apple.akd",
 )
 # Heavy or noisy pure on-demand daemons kept off even when ATTRAPP_TURBO_LAZY=1 enables on_demand().
 TURBO_ON_DEMAND_SKIP = (
@@ -348,6 +356,8 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
             prefs_dir = SIMULATORS / udid / "data/Library/Preferences"
             prefs_dir.mkdir(parents=True, exist_ok=True)
             for pref_name, pref_values in tool.TURBO_PREFS.items():
+                if not turbo_ui and pref_name == "com.apple.Accessibility.plist":
+                    continue
                 _write(prefs_dir / pref_name, plistlib.dumps(pref_values, fmt=plistlib.FMT_BINARY))
             if turbo_ui:
                 insert_dst = turbo_insert_path(udid)
@@ -376,10 +386,11 @@ def _apply(udid, level, asked, keyboard, notifications, lazy, idle_exit, answer,
             extra_lazy = tuple(s.strip() for s in os.environ.get("ATTRAPP_TURBO_EXTRA_LAZY_JOBS", "").split(",") if s.strip())
             lazy_set = {*TURBO_LAZY_JOBS, *extra_lazy}
             if lazy:
-                lazy_set |= {*tool.FRAMEWORK_DAEMONS, *TURBO_COMPAT_LAZY_EXTRA}
+                lazy_set |= ({*tool.FRAMEWORK_DAEMONS, *TURBO_COMPAT_LAZY_EXTRA} - set(TURBO_COMPAT_ORIGINAL_JOBS))
             keep = {tool.HOME_IDENTIFIER, *TURBO_JOBS, *(["com.apple.InputUI"] if keyboard else ()),
                     *(tool.STATUS_JOBS if turbo_status_bar else ()),
                     *(tool.NOTIFICATION_JOBS if notifications else ()),
+                    *(TURBO_COMPAT_ORIGINAL_JOBS if lazy else ()),
                     *extra_jobs, *lazy_set}
             if lazy:
                 keep |= (set(tool.on_demand(udid, events=False, asked=False, **runtime))

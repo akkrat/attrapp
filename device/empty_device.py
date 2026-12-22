@@ -727,7 +727,7 @@ SHELL_ENTITLEMENT_VALUES = {"com.apple.systemstatus.domains": ["status-bar-overr
                             "com.apple.private.usernotifications.settings": ["read", "write"],
                             # Contacts' second question, answered for an app when nobody has (TODO T41).
                             "com.apple.private.tcc.manager.access.modify": ["kTCCServiceAddressBook"]}
-SHELL_SERVICES = ("com.apple.frontboard.systemappservices", "PurpleSystemAppPort")
+SHELL_SERVICES = ("com.apple.frontboard.systemappservices", "PurpleSystemAppPort", "com.apple.springboard.backgroundappservices")
 # FrontBoard finds the Mach service for its listeners in the main bundle's Info.plist, as it does in SpringBoard's.
 # So does Apple's notification server for the one it opens to system processes, and without it the server stopped
 # the process as it started (signals-empty-4); the job owns that service only with notifications.

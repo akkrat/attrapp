@@ -1782,7 +1782,7 @@ class LightTests(Folders):
         root = self.root / "18.6"
         daemons = root / "System/Library/LaunchDaemons"
         daemons.mkdir(parents=True)
-        for name in ("com.apple.SpringBoard", "com.apple.configd_sim", "com.apple.backboardd", "com.apple.lsd", "com.apple.systemstatusd", "com.apple.usernotificationsd"):
+        for name in ("com.apple.SpringBoard", "com.apple.configd_sim", "com.apple.backboardd", "com.apple.lsd", "com.apple.systemstatusd", "com.apple.usernotificationsd", "com.apple.locationd", "com.apple.storekitd", "com.apple.appstored", "com.apple.akd"):
             (daemons / (name + ".plist")).write_bytes(plistlib.dumps({"Label": name, "Program": f"/usr/libexec/{name}"}))
         for name in ("com.apple.assetsd", "com.apple.nsurlsessiond", "com.apple.apsd", "com.apple.swcd", "com.apple.itunesstored"):
             (daemons / (name + ".plist")).write_bytes(plistlib.dumps({
@@ -1805,7 +1805,7 @@ class LightTests(Folders):
             rec = light_device.apply(PRO, "empty")
             self.assertEqual((rec["turbo"], rec["lazy"], rec["notifications"]), (True, True, True))
             off = plistlib.loads(light_device.switches(PRO).read_bytes())
-            for original_kept in ("com.apple.lsd", "com.apple.systemstatusd", "com.apple.usernotificationsd"):
+            for original_kept in ("com.apple.lsd", "com.apple.systemstatusd", "com.apple.usernotificationsd", "com.apple.locationd", "com.apple.storekitd", "com.apple.appstored", "com.apple.akd"):
                 self.assertFalse(off[original_kept])
                 self.assertNotIn(lab.OPT_LABEL + original_kept, off)
             for lazy_name in ("com.apple.assetsd", "com.apple.nsurlsessiond", "com.apple.apsd", "com.apple.swcd", "com.apple.itunesstored"):
@@ -1816,8 +1816,9 @@ class LightTests(Folders):
                 self.assertNotIn("QueueDirectories", ov)
             self.assertFalse(off["com.apple.photos.ImageConversionService"])
             self.assertTrue(off["com.apple.mobileassetd"])
-            # Full-suite compat mode disables turbo_ui.dylib by default so explicit animation tests behave identically to stock.
+            # Full-suite compat mode disables turbo_ui.dylib and Accessibility overrides by default.
             self.assertFalse(light_device.turbo_insert_path(PRO).exists())
+            self.assertFalse((light_device.SIMULATORS / PRO / "data/Library/Preferences/com.apple.Accessibility.plist").exists())
             home_env = plistlib.loads(light_device.home_job(PRO, lab).read_bytes())["EnvironmentVariables"]
             self.assertEqual((home_env["HOMESCREEN_STATUS_BAR"], home_env["HOMESCREEN_NOTIFICATIONS"]), ("1", "1"))
             self.assertNotIn("ATTRAPP_TURBO_UI", home_env)

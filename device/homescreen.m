@@ -1503,6 +1503,7 @@ static BOOL GoesByItself(id request) {
     [home addChildViewController:_presenter];
     _presenter.view.frame = home.view.bounds;
     _presenter.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _presenter.view.accessibilityIdentifier = @"Notification";
     [home.view addSubview:_presenter.view];
     [_presenter didMoveToParentViewController:home];
     [_dispatcher setDelegate:(id)self];
@@ -2523,6 +2524,103 @@ static void ServeAlerts(void) {
     dispatch_resume(source);
 }
 
+// Minimal MIG server for com.apple.springboard.services so Settings (Preferences) can list installed apps
+// via SBSCopyDisplayIdentifiers() (MIG id 200006 -> reply 200106 carrying a binary plist array of bundle IDs).
+static NSArray<NSString *> *VisibleDisplayIdentifiers(void) {
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    SEL shared = NSSelectorFromString(@"defaultWorkspace");
+    NSObject *ws = [cls respondsToSelector:shared] ? ((id (*)(id, SEL))[cls methodForSelector:shared])(cls, shared) : nil;
+    SEL allSel = NSSelectorFromString(@"allApplications");
+    NSArray *apps = [ws respondsToSelector:allSel] ? ((id (*)(id, SEL))[ws methodForSelector:allSel])(ws, allSel) : nil;
+    for (id app in apps ?: @[]) {
+        NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
+        if (!bid.length || HiddenApp(bid)) continue;
+        [ids addObject:bid];
+    }
+    return ids;
+}
+
+#pragma pack(push, 4)
+typedef struct {
+    mach_msg_header_t Head;
+    mach_msg_body_t msgh_body;
+    mach_msg_ool_descriptor_t data;
+    NDR_record_t NDR;
+    mach_msg_type_number_t dataCnt;
+} SBDisplayIdentifiersReply;
+#pragma pack(pop)
+_Static_assert(sizeof(SBDisplayIdentifiersReply) == 0x38, "SBDisplayIdentifiersReply must match SpringBoardServices MIG layout");
+
+static void ReceiveSpringBoardService(mach_port_t port) {
+    mach_msg_size_t size = 4096;
+    mach_msg_header_t *msg = malloc(size);
+    if (!msg) return;
+    kern_return_t got = mach_msg(msg, MACH_RCV_MSG | MACH_RCV_LARGE | MACH_RCV_TIMEOUT, 0, size, port, 0, MACH_PORT_NULL);
+    if (got == MACH_RCV_TOO_LARGE) {
+        mach_msg_size_t needed = msg->msgh_size + MAX_TRAILER_SIZE;
+        mach_msg_header_t *larger = realloc(msg, needed);
+        if (larger) { msg = larger; size = needed; }
+        got = mach_msg(msg, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, size, port, 0, MACH_PORT_NULL);
+    }
+    if (got != KERN_SUCCESS) {
+        free(msg);
+        return;
+    }
+    mach_port_t replyPort = msg->msgh_remote_port;
+    mach_msg_id_t msgId = msg->msgh_id;
+    msg->msgh_remote_port = MACH_PORT_NULL;
+    mach_msg_destroy(msg);
+    free(msg);
+    if (replyPort == MACH_PORT_NULL) return;
+    @autoreleasepool {
+        if (msgId == 200006) { // _SBSGetDisplayIdentifiers
+            NSArray<NSString *> *ids = VisibleDisplayIdentifiers();
+            NSData *plist = [NSPropertyListSerialization dataWithPropertyList:ids
+                                                                       format:NSPropertyListBinaryFormat_v1_0
+                                                                      options:0 error:nil];
+            SBDisplayIdentifiersReply reply;
+            memset(&reply, 0, sizeof reply);
+            reply.Head.msgh_bits = MACH_MSGH_BITS_COMPLEX | MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
+            reply.Head.msgh_size = sizeof reply;
+            reply.Head.msgh_remote_port = replyPort;
+            reply.Head.msgh_id = msgId + 100;
+            reply.msgh_body.msgh_descriptor_count = 1;
+            reply.data.address = (void *)plist.bytes;
+            reply.data.size = (mach_msg_size_t)plist.length;
+            reply.data.deallocate = FALSE;
+            reply.data.copy = MACH_MSG_VIRTUAL_COPY;
+            reply.data.type = MACH_MSG_OOL_DESCRIPTOR;
+            reply.NDR = NDR_record;
+            reply.dataCnt = (mach_msg_type_number_t)plist.length;
+            kern_return_t sent = mach_msg(&reply.Head, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof reply, 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
+            if (sent == MACH_SEND_INVALID_DEST || sent == MACH_SEND_TIMED_OUT) mach_msg_destroy(&reply.Head);
+            return;
+        }
+        mig_reply_error_t err;
+        memset(&err, 0, sizeof err);
+        err.Head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
+        err.Head.msgh_size = sizeof err;
+        err.Head.msgh_remote_port = replyPort;
+        err.Head.msgh_id = msgId + 100;
+        err.NDR = NDR_record;
+        err.RetCode = MIG_BAD_ID;
+        kern_return_t sent = mach_msg(&err.Head, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof err, 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
+        if (sent == MACH_SEND_INVALID_DEST || sent == MACH_SEND_TIMED_OUT) mach_msg_destroy(&err.Head);
+    }
+}
+
+static void ServeSpringBoardServices(void) {
+    mach_port_t port = MACH_PORT_NULL;
+    kern_return_t checked = bootstrap_check_in(bootstrap_port, "com.apple.springboard.backgroundappservices", &port);
+    Say(@"springboard services served", @{@"checkedIn": @(checked)});
+    if (checked != KERN_SUCCESS) return;
+    static dispatch_source_t source;
+    source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+    dispatch_source_set_event_handler(source, ^{ ReceiveSpringBoardService(port); });
+    dispatch_resume(source);
+}
+
 // An alert as SpringBoard shows a CFUserNotification in a whole device: UIKit's own alert controller over the app in
 // front, with the asker's header and message and its buttons in SpringBoard's order, the alternate, other and default
 // button from the top (locationd's "Allow Once", "Allow While Using App", "Don't Allow"), each with the accessibility
@@ -2751,6 +2849,7 @@ static void ServeAlerts(void) {
     EndIdleDaemons();
     if (!TurboMode() || TurboStatusBar()) WatchInstalls();
     ServeAlerts();
+    ServeSpringBoardServices();
     if (getenv("HOMESCREEN_ALERTS")) {
         remoteAlerts = [RemoteAlerts new];
         [remoteAlerts serve];
